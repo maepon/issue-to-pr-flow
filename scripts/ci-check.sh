@@ -12,6 +12,10 @@
 # .env and tmp/ are not brought along.
 set -uo pipefail
 
+# Every make check here runs the regression tests: check-scripts.sh otherwise skips them when nothing changed since they last
+# passed (#61), and the runs below share one copy. The skip itself is checked further down, with FORCE_SELFTEST removed
+export FORCE_SELFTEST=1
+
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d) || { echo "NG: could not create a temporary directory." >&2; exit 1; }
 trap 'rm -rf "${WORK}"' EXIT
@@ -46,6 +50,25 @@ echo "--- running again with TEST_CMD / SCRATCH_TEST_CMD empty"
 make -C "${FLOW}" check TEST_CMD= SCRATCH_TEST_CMD= || exit 1
 echo "--- running again with no tests and no formatter"
 make -C "${FLOW}" check TEST_CMD= SCRATCH_TEST_CMD= FORMAT_CHECK_CMD= FORMAT_FILE_CMD= FORMAT_FIX_CMD= FORMAT_GLOBS= || exit 1
+
+# Skipping selftest (#61). The run just above passed and recorded it; the same settings without FORCE_SELFTEST skip it
+NONE="TEST_CMD= SCRATCH_TEST_CMD= FORMAT_CHECK_CMD= FORMAT_FILE_CMD= FORMAT_FIX_CMD= FORMAT_GLOBS="
+STAMP="${FLOW}/tmp/selftest-passed"
+echo "--- running again without FORCE_SELFTEST: selftest is skipped"
+out=$(env -u FORCE_SELFTEST make -C "${FLOW}" check ${NONE} 2>&1) \
+  || { echo "NG: make check without FORCE_SELFTEST failed. Output: ${out}" >&2; exit 1; }
+printf '%s' "${out}" | grep -qF "selftest: skipped" \
+  || { echo "NG: make check without FORCE_SELFTEST ran selftest although nothing changed. Output: ${out}" >&2; exit 1; }
+echo "--- a failing selftest is not recorded"
+# Changing selftest.sh changes the key, so it runs; it fails, and the record must be gone so the next check runs it again
+cp -p "${FLOW}/scripts/selftest.sh" "${WORK}/selftest.sh.orig"
+printf '#!/bin/bash\necho "NG: forced failure" >&2\nexit 1\n' > "${FLOW}/scripts/selftest.sh"
+out=$(env -u FORCE_SELFTEST make -C "${FLOW}" check ${NONE} 2>&1) \
+  && { echo "NG: make check passed although selftest failed. Output: ${out}" >&2; exit 1; }
+printf '%s' "${out}" | grep -qF "forced failure" \
+  || { echo "NG: a changed selftest.sh was skipped instead of run. Output: ${out}" >&2; exit 1; }
+[ ! -e "${STAMP}" ] || { echo "NG: a failing selftest left ${STAMP} behind." >&2; exit 1; }
+cp -p "${WORK}/selftest.sh.orig" "${FLOW}/scripts/selftest.sh"
 
 # check-env decides how notifications are sent (Makefile). The shell running this may hold real settings, so they are
 # removed first. The model IDs are dummies; check-env only looks at whether they are set.

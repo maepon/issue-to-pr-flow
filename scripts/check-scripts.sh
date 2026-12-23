@@ -1,5 +1,6 @@
 #!/bin/bash
 # Static checks of the tooling files. Run before every make phase. Usage: ./scripts/check-scripts.sh
+# (the regression tests in check 6 are skipped when nothing they depend on changed since they last passed; FORCE_SELFTEST=1 runs them)
 #
 # The flow's fail / halt paths only run when a phase fails, so they can sit there written but never executed.
 # That is exactly what happened in the Go repository this flow was first written for: the cause was "variable expansion
@@ -151,8 +152,29 @@ offenders=$(LC_ALL=C grep -nE "(^|[^.A-Za-z0-9_-])${FLOW_PREFIX_RE}" prompts/*.m
 ${offenders}"
 
 # 6. Regression tests for run-phase.sh functions (bugs that static checks cannot see and only show when run).
-#    gh / npx are replaced with stubs, so no cost and no network. Takes a few seconds
-./scripts/selftest.sh || ng "The regression tests in scripts/selftest.sh failed (see the NG lines above)."
+#    gh / npx are replaced with stubs, so no cost and no network. Takes about 20 seconds, so it is skipped when nothing its
+#    result depends on (the flow's files, the tools, the exported settings: scripts/selftest-key.sh) changed since it last
+#    passed (#61). The checks above look at project settings people edit and stay on every run.
+#    The record (tmp/selftest-passed) is only written after a pass and removed before every run, so a failure runs again next time.
+#    It sits in tmp/, which agents can write, and is not a trust boundary: rewriting it only skips a regression test, and changes
+#    to the flow's files are stopped by run-phase.sh's tooling check either way. FORCE_SELFTEST=1 always runs it (ci-check.sh)
+SELFTEST_STAMP=./tmp/selftest-passed
+key=$(./scripts/selftest-key.sh) || { key=""; echo "check: note: could not compute the selftest key; running selftest." >&2; }
+if [ "${FORCE_SELFTEST:-}" != 1 ] && [ -n "${key}" ] && [ -f "${SELFTEST_STAMP}" ] \
+  && [ "$(cat "${SELFTEST_STAMP}" 2>/dev/null)" = "${key}" ]; then
+  echo "selftest: skipped: the flow's files, the tools and the settings are unchanged since it last passed (FORCE_SELFTEST=1 runs it anyway)."
+else
+  rm -f "${SELFTEST_STAMP}"
+  if ./scripts/selftest.sh; then
+    # The key was computed before the run, so a file edited during the run makes the next check run it again
+    if [ -n "${key}" ]; then
+      { mkdir -p tmp && printf '%s\n' "${key}" > "${SELFTEST_STAMP}.$$" && mv -f "${SELFTEST_STAMP}.$$" "${SELFTEST_STAMP}"; } 2>/dev/null \
+        || { rm -f "${SELFTEST_STAMP}.$$"; echo "check: note: could not record the selftest pass in ${SELFTEST_STAMP}; it runs again next time." >&2; }
+    fi
+  else
+    ng "The regression tests in scripts/selftest.sh failed (see the NG lines above)."
+  fi
+fi
 
 [ "${status}" -eq 0 ] && echo "check: static checks of the tooling files passed."
 exit "${status}"
