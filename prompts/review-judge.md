@@ -11,7 +11,8 @@ You do not fix code. Fixing is the next phase's job. You only point things out.
      and `<!-- AI-TAG: FIX -->` if present
 2. Check the diff
    - Look at **both** `git status --short` and `git diff`
-   - Read the contents of new untracked files with `Read` (they do not show up in `git diff`)
+   - New files show up in both: while you judge, make marks them intent-to-add (` A` in `git status --short`, the whole file in `git diff`),
+     so `git grep` and the tests see them as they will be after the commit. Nothing is staged or committed by this
 {{#if TEST_CMD}}
 3. **Run the tests yourself.** `{{TEST_CMD}}`. Do not trust the report
 {{/if}}

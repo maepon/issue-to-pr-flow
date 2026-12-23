@@ -18,6 +18,7 @@
 #   - The Go wrappers in examples/go/.ai-flow (several modules without go.work; gofmt -l answering through its output)
 #   - The Java scratch wrapper in examples/java/.ai-flow (which build is asked for the classpath, and what java runs)
 #   - Which paths the Write hook (.claude/hooks/deny-overwrite.sh) refuses: tracked files only (#58)
+#   - The judges' git grep missing files the implementer created, which only appeared once pr.md committed them (#62)
 #
 # Sourcing run-phase.sh would run its body, so only the functions under test and the TOOLING_PATHS definition are extracted
 # with sed and sourced. If the way functions are written changes (name() { ... } with the } at the start of a line) and extraction
@@ -45,7 +46,7 @@ LIB="${WORK}/lib.sh"
 grep '^TOOLING_PATHS=' "${SRC}" > "${LIB}"
 [ -s "${LIB}" ] || ng "Could not extract the TOOLING_PATHS definition from run-phase.sh."
 FUNCS="worktree_paths tooling_state format_target format_ok unformatted_files require_instruction ensure_pr_url handle_verdict notify
-  require_base mixed_tooling require_no_mixed_tooling phase_impl phase_review model_id read_verdict"
+  require_base mixed_tooling require_no_mixed_tooling phase_impl phase_review model_id read_verdict mark_new_files unmark_new_files"
 for fn in ${FUNCS}; do
   body=$(sed -n "/^${fn}() {/,/^}/p" "${SRC}")
   if [ -z "${body}" ]; then
@@ -582,6 +583,50 @@ mt_charged "require_no_mixed_tooling (a branch behind origin's tooling updates g
 
 mt_stopped "require_base (a wrong BASE_BRANCH stops impl before it is charged)" "BASE_BRANCH=nope; phase_impl" \
   "nope not found. Check that BASE_BRANCH"
+
+# --- The judges see new files as they will be after the commit (mark_new_files / unmark_new_files, #62) ---
+# The implementer created a test file containing the word an AC says must not appear. git grep only sees tracked files, so the judge
+# used to approve and TEST_CMD failed after pr.md committed it. The judge stub here runs the check the AC would run
+NF="${MT}/repo"
+printf 'ignored.txt\n' >> "${NF}/.git/info/exclude"
+printf 'forbidden\n' > "${NF}/src/new_test.txt"
+printf 'forbidden\n' > "${NF}/src/ignored.txt"
+printf 'x\n' > "${NF}/ai-flow/scripts/untracked-tooling.sh"
+printf 'x\n' > "${NF}/src/[glob]*.txt"
+NF_JUDGE="BASE_BRANCH=main; ${MT_VARS}; VERDICT_FILE='${WORK}/nf-verdict'
+  run_step() {
+    case \"\$2\" in
+      prompts/review-judge.md)
+        git status --porcelain --untracked-files=all -- ':/' | sed 's/^/STATUS:/'
+        if git grep -q forbidden -- ':/'; then echo SEEN; echo CHANGES_REQUESTED > \"\$VERDICT_FILE\"
+        else echo MISSED; echo APPROVED > \"\$VERDICT_FILE\"; fi ;;
+      prompts/pr.md) git status --porcelain --untracked-files=all -- ':/' | sed 's/^/AFTER:/'; exit 3 ;;
+    esac
+  }"
+out=$(GH_MODE=issue_tag run_case "${NF}/ai-flow" "${NF_JUDGE}; mark_new_files() { :; }; phase_review"); got=$?
+expect "mark_new_files (precondition: without it the judge misses the new file and approves)" 3 "MISSED" "${out}" "${got}"
+out=$(GH_MODE=issue_tag run_case "${NF}/ai-flow" "${NF_JUDGE}; phase_review"); got=$?
+expect "mark_new_files (the judge's git grep finds the word in the new file and sends it back)" 0 "SEEN" "${out}" "${got}"
+expect "mark_new_files (the new file is intent-to-add while judging)" 0 "STATUS: A src/new_test.txt" "${out}" "${got}"
+expect "mark_new_files ([ ] * in a name are not globs)" 0 "STATUS: A src/[glob]*.txt" "${out}" "${got}"
+expect "mark_new_files (a tooling path stays untracked)" 0 "STATUS:?? ai-flow/scripts/untracked-tooling.sh" "${out}" "${got}"
+case "${out}" in *ignored.txt*) ng "mark_new_files: an ignored file was listed or marked. Output: ${out}" ;; esac
+nf_status=$(git -C "${NF}" status --porcelain --untracked-files=all)
+case "${nf_status}" in
+  *"?? src/new_test.txt"*) pass=$((pass + 1)) ;;
+  *) ng "unmark_new_files (a halt puts the new file back to untracked): status is ${nf_status}" ;;
+esac
+git -C "${NF}" diff --cached --quiet && [ -z "$(git -C "${NF}" ls-files -- src/new_test.txt)" ] \
+  && pass=$((pass + 1)) || ng "unmark_new_files: something is left in the index after the halt."
+rm -f "${NF}/src/new_test.txt"
+out=$(GH_MODE=issue_tag run_case "${NF}/ai-flow" "${NF_JUDGE}; phase_review"); got=$?
+expect "mark_new_files (nothing left to find: approved, and the commit step sees untracked files again)" 3 "AFTER:?? src/[glob]*.txt" "${out}" "${got}"
+case "${out}" in *"AFTER: A"*) ng "unmark_new_files: files were still intent-to-add when the commit step ran. Output: ${out}" ;; esac
+out=$(GH_MODE=issue_tag run_case "${NF}/ai-flow" "${NF_JUDGE}; run_step() { fail stopped; }; phase_review"); got=$?
+expect "unmark_new_files (a step that fails still puts the files back, through the EXIT trap)" 1 "FAIL:stopped" "${out}" "${got}"
+[ -z "$(git -C "${NF}" ls-files -- 'src/*')" ] || [ "$(git -C "${NF}" ls-files -- 'src/*')" = "src/app.txt" ] \
+  && pass=$((pass + 1)) || ng "unmark_new_files (after fail): $(git -C "${NF}" status --porcelain --untracked-files=all)"
+rm -f "${NF}/src/ignored.txt" "${NF}/ai-flow/scripts/untracked-tooling.sh" "${NF}/src/[glob]*.txt"
 
 # --- Swappable models (PLAN_JUDGE_MODEL / REVIEW_JUDGE_MODEL / PLAN_MODEL) ---
 out=$(run_case "${WORK}" 'STRONG=S; FAST=F; echo "[$(model_id "")|$(model_id strong)|$(model_id fast)|$(model_id raw-id)]"'); got=$?
