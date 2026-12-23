@@ -65,6 +65,8 @@ Read project files by their path relative to the root (`{{ROOT_REL}}`).
 {{/unless}}
 - Search for strings with `git grep -n "<pattern>" -- ':/'`. Without `':/'` it only searches below `{{FLOW_DIR}}/`.
   The output paths are relative to `{{FLOW_DIR}}/` (`{{ROOT_REL}}docs/...`)
+  `git grep` only searches files git tracks, and nothing is committed while implementing, so files created for this Issue are left out
+  until make marks them for the judges. To include them in your own search, add `--untracked` (ignored files stay out)
 - `grep` / `cat` / `ls` / `find` and the like are not provided. If one is denied, use the means above or `Read` / `Glob` instead
 
 ## Project rules

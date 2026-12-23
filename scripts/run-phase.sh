@@ -185,6 +185,46 @@ EOF
   printf '%s' "$out"
 }
 
+# The judges see new files the way they will be after the commit (#62).
+# git grep, git ls-files and tests built on them only see tracked files, and the implementation phase does not commit. So a file the
+# implementer created was invisible to "<pattern> does not appear" checks while judging, and showed up only once pr.md committed it
+# (in a host repository the judge approved, and TEST_CMD failed on the PR: the new test file contained the words it searched for).
+# Before each judging step the shell marks the new files intent-to-add (git add -N: the path is tracked, nothing is staged, so the
+# "do not commit while implementing" rule stays), and after the step puts them back to untracked. Left behind, an intent-to-add entry
+# makes git stash fail ("not uptodate. Cannot merge"), so the EXIT trap puts them back when a step stops the run too.
+# Ignored files (.gitignore) and tooling paths are left alone; a path containing a newline cannot be listed here and stays untracked.
+# --literal-pathspecs: [ ] * ? in a file name are not globs. git reset -- <path> only drops the index entry; the file stays.
+JUDGE_ITA=()
+mark_new_files() {
+  local root list f
+  root=$(git rev-parse --show-toplevel) || fail "git rev-parse --show-toplevel failed."
+  list=$(mktemp) || fail "could not create a temporary file."
+  if ! git -C "$root" ls-files -z --others --exclude-standard > "$list"; then
+    rm -f "$list"; fail "git ls-files failed while listing new files for the judge."
+  fi
+  JUDGE_ITA=()
+  while IFS= read -r -d '' f; do
+    case "$f" in *$'\n'*) continue ;; esac
+    [[ "$f" =~ $TOOLING_PATHS ]] && continue
+    JUDGE_ITA+=("$f")
+  done < "$list"
+  rm -f "$list"
+  [ -n "${JUDGE_ITA+set}" ] || return 0   # bash 3.2 with set -u: an empty array cannot be expanded, nor counted when unset
+  trap unmark_new_files EXIT
+  git --literal-pathspecs -C "$root" add -N -- "${JUDGE_ITA[@]}" \
+    || fail "git add -N failed, so the judge would not see the new files:
+$(printf '%s\n' "${JUDGE_ITA[@]}")"
+}
+unmark_new_files() {
+  local root
+  [ -n "${JUDGE_ITA+set}" ] || return 0
+  root=$(git rev-parse --show-toplevel) \
+    && git --literal-pathspecs -C "$root" reset -q -- "${JUDGE_ITA[@]}" \
+    || echo "Warning: [$PHASE] could not put the new files back to untracked; they stay intent-to-add (git reset -- <path> undoes it):
+$(printf '%s\n' "${JUDGE_ITA[@]}")" >&2
+  JUDGE_ITA=()
+}
+
 # The reply goes into RESULT. Calling fail inside $(...) would only end the subshell
 # and the caller would carry on, so assignment and checking are kept apart
 RESULT=""
@@ -411,7 +451,9 @@ phase_impl() {
   round=1
   while : ; do
     : > "$VERDICT_FILE"
+    mark_new_files
     run_step "Judging against the instruction document, round ${round}/${MAX_ROUNDS}" prompts/plan-judge.md "$PLAN_JUDGE"
+    unmark_new_files
     verdict=$(read_verdict)
     handle_verdict "$verdict" "plan" "make impl ISSUE=${ISSUE}" && break
     if [ "$round" -ge "$MAX_ROUNDS" ]; then
@@ -440,7 +482,9 @@ phase_review() {
   round=1
   while : ; do
     : > "$VERDICT_FILE"
+    mark_new_files
     run_step "Reviewing the implementation, round ${round}/${MAX_ROUNDS}" prompts/review-judge.md "$REVIEW_JUDGE"
+    unmark_new_files
     verdict=$(read_verdict)
     handle_verdict "$verdict" "implementation" "make review ISSUE=${ISSUE}" && break
     if [ "$round" -ge "$MAX_ROUNDS" ]; then

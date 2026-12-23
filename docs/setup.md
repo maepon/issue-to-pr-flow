@@ -420,6 +420,26 @@ The design has an unavoidable hole in exchange:
 
 When the acceptance criteria are vague, three rounds do not converge and it stops waiting for a human. In that case **fix the instruction document, not the implementation.**
 
+### What the judges see: new files
+
+The implementation phase does not commit, and `git grep` (and `git ls-files`, and tests or wrappers built on them) only sees files git tracks.
+Judged as-is, a file the implementer created would be invisible to a "`<pattern>` does not appear" check and show up only after `pr.md`
+commits it: in a host repository the judge approved, then `TEST_CMD` failed on the PR because the new test file contained the words it
+searched for (#62).
+
+So before each judging step (plan-judge and review-judge, every round, also when resumed with `make review`) `run-phase.sh` marks the
+new files intent-to-add (`git add -N`), and after the step puts them back to untracked. While judging, the judges' commands and test runs
+see the same set of files as the commit will: tracked files plus new files that are not ignored. Nothing is staged and nothing is committed.
+
+- **Left out**: files ignored by `.gitignore` (they will not be committed either) and tooling paths (the flow directory, `.ai-flow/`, the root
+  `.gitignore`; they must not go into the project's commits). A path containing a newline cannot be listed and stays untracked
+- **Every** new file that is not ignored counts, not only the implementer's: the judges already treat the working tree as the change.
+  Keep unrelated files out of the working tree (or ignored) while a phase runs
+- **Put back** after the step, and also when a step stops the run (an EXIT trap): an intent-to-add entry left behind makes `git stash` fail.
+  If the run was killed before it could clean up, `git status` shows them as ` A`; `git reset -- <path>` makes them untracked again
+- The implementer's and the fixer's own runs are not marked (their steps change the files). `_rules.md` tells them to add `--untracked`
+  to `git grep`; the judges re-run the tests either way
+
 ### Outputs that cannot overturn an approval
 
 To fill that hole, there are three outputs that **do not affect the verdict**.

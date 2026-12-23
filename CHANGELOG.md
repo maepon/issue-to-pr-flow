@@ -17,6 +17,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`tmp/selftest-passed`), `make check` prints `selftest: skipped: ...`. A failure removes the record. The static checks still run every time.
   `make check FORCE_SELFTEST=1` always runs them, and `scripts/ci-check.sh` sets it. Nothing to change in your `.ai-flow/`.
 
+### Fixed
+
+- **The judges now see the files the implementer created** ([#62](https://github.com/maepon/issue-to-pr-flow/issues/62)).
+  `git grep` only searches tracked files and the implementation phase does not commit, so a "`<pattern>` does not appear" check passed
+  while judging and failed once `pr.md` committed the new files (in a host repository review-judge approved and `TEST_CMD` failed on the PR).
+  Before each plan-judge / review-judge step `run-phase.sh` marks new, not-ignored, non-tooling files intent-to-add (`git add -N`; nothing is
+  staged) and puts them back to untracked afterwards, also when a step stops the run. `_rules.md` tells the other steps to add `--untracked`
+  to their own `git grep`. Nothing to change in your `.ai-flow/` (docs/setup.md §5 "What the judges see: new files").
+
 ## [0.13.0] - 2026-10-31
 
 ### Added
