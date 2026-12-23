@@ -289,7 +289,7 @@ cd ai-flow
 cp .env.example .env
 # optional: notifications (SLACK_WEBHOOK_URL, GOOGLE_CHAT_WEBHOOK_URL or NOTIFY_CMD; see Notifications in §2). Makefile syntax; make includes it
 
-make check                   # project settings present, static checks, regression tests (selftest.sh). No cost
+make check                   # project settings present, static checks, regression tests (selftest.sh; skipped when unchanged, §4). No cost
 make check-env               # environment variable checks. No cost
 make help                    # list of phases
 ```
@@ -328,7 +328,7 @@ and delete `tmp/cost-issue<N>.txt` afterwards.
 | `make code-review ISSUE=n` | Runs only the plain code review of the PR | A comment on the PR |
 | `make pr-review ISSUE=n` | Argues against the PR (Devil's Advocate). Not part of the main flow | A comment on the PR |
 | `make create-pr ISSUE=n` | Retries only the push and PR creation (`create_pr`) | A PR exists |
-| `make check` | Static checks and the regression tests (`scripts/selftest.sh`); runs automatically before each phase | — |
+| `make check` | Static checks and the regression tests (`scripts/selftest.sh`); runs automatically before each phase. The regression tests are skipped when nothing they depend on changed (below) | — |
 | `make probe` | Re-checks the Claude Code behaviors in §6 "Pitfalls found by measurement". Costs about $0.30; run it when `claude --version` goes up | A list of results |
 
 Run `review` on its own after `impl` stopped without converging and you fixed things by hand.
@@ -348,6 +348,24 @@ To try one judge while the other stays put, set both: e.g. `PLAN_JUDGE_MODEL = s
 keeps plan-judge on the strong model and A/Bs only review-judge. Either can be set in `.ai-flow/config.mk`, `.env`, or on the `make` command line.
 If plans keep stopping at `MAX_ROUNDS` with send-backs, `PLAN_MODEL = strong` moves only the plan's writer and reviser to the strong model;
 implementing and fixing findings stay on `FAST_MODEL`.
+
+### When `make check` skips the regression tests
+
+The static checks in `make check` take under a second; the regression tests (`scripts/selftest.sh`) take about 20 seconds and would
+run before every phase. So they are skipped when nothing their result depends on changed since they last passed (#61), and the output says
+`selftest: skipped: ...`. The static checks, which also look at `.ai-flow/`, still run every time.
+
+They run again when any of these changed (`scripts/selftest-key.sh` hashes them, before the tests start):
+
+- a file in the flow directory, as it is in the working tree: tracked files and new files that are not ignored (contents, name, executable bit).
+  Ignored files (`tmp/`, `.env`) and files outside the flow directory do not count
+- the tools: the bash / git / jq versions, whether go and gofmt / `git subtree` / ssh-keygen are there, the OS, and `PATH`
+- a variable the Makefile exports (the settings from `.ai-flow/config.mk` and `.env`, including the notification secrets; only a hash is stored)
+
+The pass is recorded in `tmp/selftest-passed`. A failing run removes the record, so the next `make check` runs the tests again.
+To run them regardless, use `make check FORCE_SELFTEST=1` (or delete the record). `scripts/ci-check.sh`, and so CI, sets it for every run.
+The record is not a trust boundary: agents can write `tmp/`, but rewriting the record only skips a regression test, and changes to the flow's
+files are stopped by the tooling check (§6) either way.
 
 ### The one place a human steps in
 
@@ -654,6 +672,7 @@ scripts/
   flow-paths.sh                      Finds where the flow directory is (sourced by the scripts)
   merge-permissions.sh               Adds the project's extra permissions to a profile (called by claude-run.sh)
   check-scripts.sh                   Static checks of the tooling files (run before each phase)
+  selftest-key.sh                    The key that decides whether check-scripts.sh may skip selftest.sh (§4)
   selftest.sh                        Regression tests for run-phase.sh functions and render-prompt.sh (called by check-scripts.sh;
                                      gh / npx / claude / curl are stubbed; runs throwaway repositories with the flow at ai-flow/ and tools/ai.flow/)
   ci-check.sh                        Runs make check in this repository by laying files out like a host repository (local and CI)

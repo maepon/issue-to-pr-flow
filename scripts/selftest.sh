@@ -1,5 +1,6 @@
 #!/bin/bash
-# Regression tests for run-phase.sh functions. Called at the end of check-scripts.sh (runs on every make check).
+# Regression tests for run-phase.sh functions. Called at the end of check-scripts.sh, on every make check unless nothing it
+# depends on changed since it last passed (scripts/selftest-key.sh; FORCE_SELFTEST=1 always runs it).
 # Usage: ./scripts/selftest.sh (run in the flow directory)
 #
 # What is checked here are tooling bugs of the kind that "only show when run". Each one actually happened and is pinned here.
@@ -799,7 +800,62 @@ else
   expect "resign-subtree-merge (refuses a HEAD that is not a merge)" 1 "HEAD is not a merge commit" "${out}" "${got}"
 fi
 
+# --- selftest-key.sh (what makes check-scripts.sh run selftest again, #61) ---
+# A throwaway repository with the flow at ai-flow/. Each case changes one thing, then puts it back and expects the first key again
+# (the key follows contents, not timestamps). A key that does not change when it should skips a selftest that would fail
+SK="${WORK}/selftestkey"
+SKF="${SK}/ai-flow"
+mkdir -p "${SKF}/scripts" "${SK}/bin"
+git -C "${SK}" init -q
+cp "$(pwd)/scripts/selftest-key.sh" "${SKF}/scripts/"
+printf '#!/bin/bash\n' > "${SKF}/scripts/selftest.sh"
+printf 'export TEST_CMD NOTIFY_SECRET_VARS $(NOTIFY_SECRET_VARS)\n' > "${SKF}/Makefile"
+printf 'tmp/\n' > "${SKF}/.gitignore"
+printf 'a\n' > "${SKF}/a.sh"
+git -C "${SK}" add -A
+skey() { ( cd "${SKF}" && env -u TEST_CMD -u NOTIFY_SECRET_VARS -u SK_SECRET PATH="${SK}/bin:${PATH}" "$@" ./scripts/selftest-key.sh ); }
+k0=$(skey); got=$?
+expect "selftest-key (computes a key)" 0 "" "${k0}" "${got}"
+sk_case() {   # sk_case <name> <same|differs> [VAR=value...]: compares the key now with the first one
+  local name="$1" want="$2" k
+  shift 2
+  k=$(skey "$@") || { ng "selftest-key (${name}): exited non-zero."; return; }
+  if [ "${want}" = same ] && [ "${k}" != "${k0}" ]; then ng "selftest-key (${name}): the key changed.";
+  elif [ "${want}" = differs ] && [ "${k}" = "${k0}" ]; then ng "selftest-key (${name}): the key did not change; selftest would be skipped.";
+  else pass=$((pass + 1)); fi
+}
+sk_case "run again" same
+printf 'b\n' > "${SKF}/a.sh"; sk_case "a tracked file edited, not committed" differs
+printf 'a\n' > "${SKF}/a.sh"; sk_case "the edit undone" same
+chmod +x "${SKF}/a.sh"; sk_case "only the executable bit changed" differs
+chmod -x "${SKF}/a.sh"
+printf 'n\n' > "${SKF}/new.sh"; sk_case "a new file that is not ignored" differs
+rm -f "${SKF}/new.sh"
+mv "${SKF}/a.sh" "${SKF}/b.sh"; sk_case "a file renamed with the same contents" differs
+mv "${SKF}/b.sh" "${SKF}/a.sh"
+rm "${SKF}/a.sh"; sk_case "a tracked file deleted" differs
+printf 'a\n' > "${SKF}/a.sh"
+mkdir -p "${SKF}/tmp"; printf 'x\n' > "${SKF}/tmp/selftest-passed"; sk_case "an ignored file (tmp/)" same
+printf 'x\n' > "${SK}/outside.sh"; sk_case "a file outside the flow directory" same
+sk_case "an exported variable set" differs TEST_CMD=go
+sk_case "an exported variable set to empty" differs TEST_CMD=
+sk_case "a secret named by NOTIFY_SECRET_VARS" differs NOTIFY_SECRET_VARS=SK_SECRET SK_SECRET=1
+k1=$(skey NOTIFY_SECRET_VARS=SK_SECRET SK_SECRET=1); k2=$(skey NOTIFY_SECRET_VARS=SK_SECRET SK_SECRET=2)
+if [ "${k1}" != "${k2}" ]; then pass=$((pass + 1)); else ng "selftest-key (the secret's value changed): the key did not change."; fi
+sk_case "a variable the Makefile does not export" same OTHER_SETTING=1
+printf '#!/bin/sh\necho jq-0.0-stub\n' > "${SK}/bin/jq"; chmod +x "${SK}/bin/jq"
+sk_case "another jq version" differs
+rm -f "${SK}/bin/jq"
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+  printf '#!/bin/sh\n' > "${SK}/bin/ssh-keygen"; chmod +x "${SK}/bin/ssh-keygen"
+  sk_case "ssh-keygen appeared" differs
+  rm -f "${SK}/bin/ssh-keygen"
+fi
+sk_case "everything put back" same
+out=$(cd "${SK}" && ./ai-flow/scripts/selftest-key.sh 2>&1); got=$?
+expect "selftest-key (refuses to run outside the flow directory)" 1 "run in the flow directory" "${out}" "${got}"
+
 if [ "${status}" -eq 0 ]; then
-  echo "selftest: all ${pass} regression tests for run-phase.sh / render-prompt.sh / claude-run.sh / notify-slack.sh / notify-google-chat.sh / resign-subtree-merge.sh / deny-overwrite.sh / the example wrappers passed."
+  echo "selftest: all ${pass} regression tests for run-phase.sh / render-prompt.sh / claude-run.sh / notify-slack.sh / notify-google-chat.sh / resign-subtree-merge.sh / deny-overwrite.sh / selftest-key.sh / the example wrappers passed."
 fi
 exit "${status}"

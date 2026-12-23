@@ -11,7 +11,8 @@ So changes to this repository are written and reviewed by humans and come in thr
 ## Before opening a PR
 
 - Run `./scripts/ci-check.sh`. It lays the files out the way a host repository would and runs `make check`
-  (static checks and the regression tests in `scripts/selftest.sh`), with and without a formatter configured. CI runs the same on macOS and Ubuntu
+  (static checks and the regression tests in `scripts/selftest.sh`), with and without a formatter configured. CI runs the same on macOS and Ubuntu.
+  It always runs the regression tests (`FORCE_SELFTEST=1`); a plain `make check` skips them when nothing they depend on changed (docs/setup.md §4)
 - Keep the scripts compatible with **bash 3.2** (the version bundled with macOS): no associative arrays, no `${x^^}`, and write `${x}`
   when a variable is followed by non-ASCII text
 - If you change a prompt, check that it still renders for both a project with a formatter and one without (`ci-check.sh` does both),

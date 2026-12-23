@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`make check` skips the regression tests when nothing they depend on changed** ([#61](https://github.com/maepon/issue-to-pr-flow/issues/61)).
+  `scripts/selftest.sh` took about 20 of the 21.6 seconds `make check` spent before every phase, and chained with other commands it could hit
+  an agent's 2-minute tool timeout. A new `scripts/selftest-key.sh` hashes the flow's files (working tree, not ignored), the bash / git / jq
+  versions, whether the optional tools are there, the OS, `PATH` and the variables the Makefile exports; when the hash matches the last pass
+  (`tmp/selftest-passed`), `make check` prints `selftest: skipped: ...`. A failure removes the record. The static checks still run every time.
+  `make check FORCE_SELFTEST=1` always runs them, and `scripts/ci-check.sh` sets it. Nothing to change in your `.ai-flow/`.
+
 ## [0.13.0] - 2026-10-31
 
 ### Added
