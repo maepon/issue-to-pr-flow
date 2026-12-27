@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-27
+
 ### Changed
 
 - **`make check` skips the regression tests when nothing they depend on changed** ([#61](https://github.com/maepon/issue-to-pr-flow/issues/61)).
@@ -25,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Before each plan-judge / review-judge step `run-phase.sh` marks new, not-ignored, non-tooling files intent-to-add (`git add -N`; nothing is
   staged) and puts them back to untracked afterwards, also when a step stops the run. `_rules.md` tells the other steps to add `--untracked`
   to their own `git grep`. Nothing to change in your `.ai-flow/` (docs/setup.md §5 "What the judges see: new files").
+  **Host repositories** do not need to change anything in this release
 
 ## [0.13.0] - 2026-10-31
 
@@ -382,7 +385,8 @@ so its history is included; Issue / PR numbers in those commit messages refer to
 - The scripts' comments and terminal / Slack messages are in Japanese (fixed in 0.3.0)
 - A project without a formatter or a test command is not supported yet: prompts that use an empty `FORMAT_*` / `TEST_CMD` value stop at render time (formatter: fixed in 0.2.0; tests: fixed in 0.4.0)
 
-[Unreleased]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.10.2...v0.11.0
