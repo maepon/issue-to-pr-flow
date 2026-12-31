@@ -21,6 +21,7 @@
 #   - The judges' git grep missing files the implementer created, which only appeared once pr.md committed them (#62)
 #   - STRONG_EFFORT / FAST_EFFORT not reaching claude with the model of the same tier, or a mistyped value reaching it (#66)
 #   - A variable given on the make command line (make impl REVIEW_JUDGE_MODEL=strong) reaching the Makefile tests through MAKEFLAGS
+#   - The steps running in the permission mode of whoever runs make, where "auto" let calls outside the allowlist through
 #
 # Sourcing run-phase.sh would run its body, so only the functions under test and the TOOLING_PATHS definition are extracted
 # with sed and sourced. If the way functions are written changes (name() { ... } with the } at the start of a line) and extraction
@@ -101,7 +102,8 @@ cat > "${BIN}/notify-stub" <<'EOF'
 EOF
 
 # claude: reports which of the listed variables it can see, then the model and the effort it was given (the variable, and env in
-# the --settings file) and whether that file still has the Write hook, as claude -p --output-format json would reply
+# the --settings file), whether that file still has the Write hook, and the permission mode it was started in,
+# as claude -p --output-format json would reply
 cat > "${BIN}/claude" <<'EOF'
 #!/bin/sh
 seen=""
@@ -110,12 +112,14 @@ for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL DISCORD_WEBHOOK_URL OTHER_SEC
   [ -n "$x" ] && seen="$seen $v"
 done
 settings=""
+mode="none"
 while [ $# -gt 0 ]; do
   [ "$1" = --settings ] && settings="$2"
+  [ "$1" = --permission-mode ] && mode="$2"
   shift
 done
 got=$(jq -r '"SETTINGS_EFFORT=\(.env.CLAUDE_CODE_EFFORT_LEVEL // "none") HOOKS=\(.hooks.PreToolUse | length)"' "$settings")
-got="MODEL=${ANTHROPIC_MODEL} EFFORT=${CLAUDE_CODE_EFFORT_LEVEL-unset} $got"
+got="MODEL=${ANTHROPIC_MODEL} EFFORT=${CLAUDE_CODE_EFFORT_LEVEL-unset} $got MODE=${mode}"
 printf '{"total_cost_usd":0,"num_turns":1,"permission_denials":[],"is_error":false,"result":"SEEN:%s %s"}\n' "$seen" "$got"
 EOF
 chmod +x "${BIN}/gh" "${BIN}/npx" "${BIN}/notify-stub" "${BIN}/claude"
@@ -480,6 +484,7 @@ out=$(agent_env SLACK_WEBHOOK_URL=s DISCORD_WEBHOOK_URL=d OTHER_SECRET=o KEEP_ME
 expect "claude-run.sh (NOTIFY_SECRET_VARS and SLACK_WEBHOOK_URL are removed, the rest is kept)" 0 "SEEN: KEEP_ME" "${out}" "${got}"
 out=$(agent_env SLACK_WEBHOOK_URL=s GOOGLE_CHAT_WEBHOOK_URL=g KEEP_ME=k NOTIFY_SECRET_VARS=); got=$?
 expect "claude-run.sh (SLACK_WEBHOOK_URL and GOOGLE_CHAT_WEBHOOK_URL are removed even with NOTIFY_SECRET_VARS empty)" 0 "SEEN: KEEP_ME" "${out}" "${got}"
+expect "claude-run.sh (starts in the default permission mode, whatever mode the settings choose)" 0 "MODE=default" "${out}" "${got}"
 
 # --- The effort of each tier (STRONG_EFFORT / FAST_EFFORT, #66) ------------------------------
 out=$(run_case "${WORK}" 'STRONG_EFFORT=h; FAST_EFFORT=l; echo "[$(model_effort "")|$(model_effort strong)|$(model_effort fast)|$(model_effort raw-id)]"'); got=$?

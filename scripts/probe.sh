@@ -1,6 +1,6 @@
 #!/bin/bash
 # Probes the Claude Code behaviors the flow relies on or works around (docs/setup.md §6, "Pitfalls found by measurement").
-# Usage: ./scripts/probe.sh   (or make probe). Costs money: nine short runs on cheap models, about $0.40 in all.
+# Usage: ./scripts/probe.sh   (or make probe). Costs money: eleven short runs on cheap models, about $0.45 in all.
 #
 # What it checks (the IDs are the ones in docs/setup.md §6 and Issue #47):
 #   A  workarounds for Claude Code behavior. "holds" means the workaround is still needed;
@@ -22,8 +22,8 @@
 # scripts (probe-cmd.sh and the like), allowed or not by each run's profile. pwd is used only to read the current directory.
 #
 # Everything happens in throwaway git repositories under mktemp. The real repository is not touched.
-# The launch options are those of claude-run.sh (--add-dir=<root>, --strict-mcp-config, < /dev/null), plus
-# --output-format stream-json --verbose to see each call's result. Settings from the user level (~/.claude) still apply,
+# The launch options are those of claude-run.sh (--permission-mode default, --add-dir=<root>, --strict-mcp-config, < /dev/null),
+# plus --output-format stream-json --verbose to see each call's result. Settings from the user level (~/.claude) still apply,
 # as they do in the flow; if a result looks wrong, check them first.
 #
 # Variables: PROBE_MODEL (default haiku), PROBE_EFFORT_MODEL (default sonnet; the two effort runs need a model that has an
@@ -97,13 +97,14 @@ EOF
 
 # --- running -------------------------------------------------------------------------------------------------------
 # run_claude <run name> <current directory> <profile> <add-dir: yes|no> <prompt file> [more claude arguments]
-# RUN_MODEL, when set, replaces PROBE_MODEL for the run
+# RUN_MODEL, when set, replaces PROBE_MODEL for the run. RUN_NO_MODE=1 leaves --permission-mode out (the control run R10)
 # Leaves <work>/<run>.jsonl (raw), <run>.calls.json ([{name, key, err, out}] in call order; err is null when the call
 # got no result), <run>.exit, <run>.denials.json. (jq's // treats false like null, so it is not used on err)
 run_claude() {
   local run="$1" cwd="$2" profile="$3" adddir="$4" prompt="$5" raw="${WORK}/$1.jsonl" status cost
   local args=(-p --model "${RUN_MODEL:-${MODEL}}" --settings "${profile}" --strict-mcp-config --output-format stream-json --verbose)
   [ "${adddir}" = yes ] && args+=(--add-dir="${cwd%/sub}")
+  [ "${RUN_NO_MODE:-}" = 1 ] || args+=(--permission-mode default)
   shift 5
   args+=("$@")
   echo "--- ${run}" >&2
@@ -664,6 +665,37 @@ if [ "${LEVEL}" = medium ]; then
 else
   effort_record A13 "${FX}" "${A13}" high "the shell's value won"
 fi
+
+# === R10 / R11: --permission-mode default beats a looser mode chosen in a settings file =============================
+# acceptEdits approves file commands such as touch on its own. It stands in for a user-level defaultMode of "auto", which a
+# project's settings cannot set. R10 (without the flag) shows that the mode is in effect; R11 is launched like claude-run.sh
+mode_run() {   # mode_run <run name>: a fixture with acceptEdits in settings.local.json, asked to touch a file
+  FX="${WORK}/$1"; make_fixture "${FX}"
+  profile "${FX}/profile/mode-permissions.json" '["Read"]' '[]'
+  printf '{"permissions":{"defaultMode":"acceptEdits"}}\n' > "${FX}/repo/sub/.claude/settings.local.json"
+  run_claude "$1" "${FX}/repo/sub" "${FX}/profile/mode-permissions.json" yes "${WORK}/mode.prompt"
+}
+printf 'Bash\ntouch touched.txt\n' | write_prompt "${WORK}/mode.prompt"
+RUN_NO_MODE=1 mode_run r10
+S10='R10: without the flag, the defaultMode of a settings file is in effect (touch runs although not allowed)'
+if [ -f "${FX}/repo/sub/touched.txt" ]; then
+  record S10 S holds "${S10}"
+elif [ "$(call_state r10 Bash 'touch touched.txt')" = missing ]; then
+  record S10 S undetermined "${S10}" "the call was not made exactly as asked"
+else
+  record S10 S broken "${S10}"
+fi
+mode_run r11
+B11='--permission-mode default beats a looser defaultMode in the settings: a command that is not allowed is refused'
+STATE=$(call_state r11 Bash 'touch touched.txt')
+if [ -f "${FX}/repo/sub/touched.txt" ]; then
+  record B11 B broken "${B11}" "it ran"
+elif [ "${STATE}" = error ]; then
+  record B11 B holds "${B11}"
+else
+  record B11 B undetermined "${B11}" "the call was not made exactly as asked"
+fi
+[ "$(sane r11 S10)" = yes ] || void_run B11
 
 # === A10: no model call ===========================================================================================
 # Without "=", --add-dir takes the prompt as a second directory and claude stops for lack of a prompt.
