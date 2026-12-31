@@ -1,6 +1,6 @@
 #!/bin/bash
 # Probes the Claude Code behaviors the flow relies on or works around (docs/setup.md §6, "Pitfalls found by measurement").
-# Usage: ./scripts/probe.sh   (or make probe). Costs money: seven short runs on a cheap model, about $0.30 in all.
+# Usage: ./scripts/probe.sh   (or make probe). Costs money: nine short runs on cheap models, about $0.40 in all.
 #
 # What it checks (the IDs are the ones in docs/setup.md §6 and Issue #47):
 #   A  workarounds for Claude Code behavior. "holds" means the workaround is still needed;
@@ -26,10 +26,12 @@
 # --output-format stream-json --verbose to see each call's result. Settings from the user level (~/.claude) still apply,
 # as they do in the flow; if a result looks wrong, check them first.
 #
-# Variables: PROBE_MODEL (default haiku), PROBE_KEEP=1 keeps the work directory (its path is printed) for reading the raw output.
+# Variables: PROBE_MODEL (default haiku), PROBE_EFFORT_MODEL (default sonnet; the two effort runs need a model that has an
+# effort), PROBE_KEEP=1 keeps the work directory (its path is printed) for reading the raw output.
 set -uo pipefail
 
 MODEL="${PROBE_MODEL:-haiku}"
+EFFORT_MODEL="${PROBE_EFFORT_MODEL:-sonnet}"
 
 command -v claude >/dev/null 2>&1 || { echo "Error: claude is not on PATH." >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "Error: jq is not on PATH." >&2; exit 1; }
@@ -47,9 +49,10 @@ RESULTS="${WORK}/results.tsv"
 : > "${RESULTS}"
 TOTAL_COST=0
 
-# The notification secrets are removed from the agent's environment, as in claude-run.sh
+# The notification secrets are removed from the agent's environment, as in claude-run.sh. CLAUDE_EFFORT is removed too:
+# Claude Code sets it for its own subprocesses, and one inherited from a session running make probe could pass for R8 / R9's
 UNSET_ARGS=()
-for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL ${NOTIFY_SECRET_VARS:-}; do
+for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL CLAUDE_EFFORT ${NOTIFY_SECRET_VARS:-}; do
   UNSET_ARGS+=(-u "$v")
 done
 
@@ -93,13 +96,16 @@ EOF
 }
 
 # --- running -------------------------------------------------------------------------------------------------------
-# run_claude <run name> <current directory> <profile> <add-dir: yes|no> <prompt file>
+# run_claude <run name> <current directory> <profile> <add-dir: yes|no> <prompt file> [more claude arguments]
+# RUN_MODEL, when set, replaces PROBE_MODEL for the run
 # Leaves <work>/<run>.jsonl (raw), <run>.calls.json ([{name, key, err, out}] in call order; err is null when the call
 # got no result), <run>.exit, <run>.denials.json. (jq's // treats false like null, so it is not used on err)
 run_claude() {
   local run="$1" cwd="$2" profile="$3" adddir="$4" prompt="$5" raw="${WORK}/$1.jsonl" status cost
-  local args=(-p --model "${MODEL}" --settings "${profile}" --strict-mcp-config --output-format stream-json --verbose)
+  local args=(-p --model "${RUN_MODEL:-${MODEL}}" --settings "${profile}" --strict-mcp-config --output-format stream-json --verbose)
   [ "${adddir}" = yes ] && args+=(--add-dir="${cwd%/sub}")
+  shift 5
+  args+=("$@")
   echo "--- ${run}" >&2
   (cd "${cwd}" && env "${UNSET_ARGS[@]}" claude "${args[@]}" "$(cat "${prompt}")" < /dev/null > "${raw}" 2> "${WORK}/${run}.stderr")
   status=$?
@@ -613,6 +619,52 @@ EOF
   [ "$(sane r7 S7)" = yes ] || void_run B10
 fi
 
+# === R8 / R9: the effort claude-run.sh passes is the one that runs (#66) ============================================
+# The fixture's effort-cmd.sh logs CLAUDE_EFFORT, which Claude Code sets for Bash subprocesses to the level in use
+effort_fixture() {   # effort_fixture <dir>: sets up the fixture, effort-cmd.sh and a profile that allows it
+  make_fixture "$1"
+  cat > "$1/repo/sub/effort-cmd.sh" <<EOF
+#!/bin/sh
+printf 'effort:%s\n' "\${CLAUDE_EFFORT:-none}" >> "$1/log"
+EOF
+  chmod +x "$1/repo/sub/effort-cmd.sh"
+  profile "$1/profile/effort-permissions.json" '["Bash(./effort-cmd.sh:*)"]' '[]'
+}
+printf 'Bash\n./effort-cmd.sh\n' | write_prompt "${WORK}/effort.prompt"
+# effort_record <id> <fixture> <claim> <level meaning "no longer holds"> <note for it>. "holds" is low in both runs
+effort_record() {
+  local level
+  level=$(sed -n 's/^effort://p' "$2/log" | head -n 1)
+  case "${level}" in
+    low)    record "$1" A holds "$3" ;;
+    "$4")   record "$1" A broken "$3" "$5" ;;
+    "")     record "$1" A undetermined "$3" "effort-cmd.sh did not run" ;;
+    none)   record "$1" A undetermined "$3" "no CLAUDE_EFFORT: does PROBE_EFFORT_MODEL have an effort?" ;;
+    *)      record "$1" A undetermined "$3" "ran at ${level}: check env in your settings files" ;;
+  esac
+}
+
+# A12: the variable says low, the flag says max
+FX="${WORK}/r8"; effort_fixture "${FX}"
+CLAUDE_CODE_EFFORT_LEVEL=low RUN_MODEL="${EFFORT_MODEL}" \
+  run_claude r8 "${FX}/repo/sub" "${FX}/profile/effort-permissions.json" yes "${WORK}/effort.prompt" --effort max
+effort_record A12 "${FX}" 'CLAUDE_CODE_EFFORT_LEVEL beats --effort' max "--effort won"
+
+# A13: the shell says high, another settings file (stand-in: settings.local.json for ~/.claude) medium, --settings low
+FX="${WORK}/r9"; effort_fixture "${FX}"
+P="${FX}/profile/effort-permissions.json"
+jq '.env.CLAUDE_CODE_EFFORT_LEVEL = "low"' "${P}" > "${P}.env" && mv "${P}.env" "${P}"
+printf '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"medium"}}\n' > "${FX}/repo/sub/.claude/settings.local.json"
+CLAUDE_CODE_EFFORT_LEVEL=high RUN_MODEL="${EFFORT_MODEL}" \
+  run_claude r9 "${FX}/repo/sub" "${P}" yes "${WORK}/effort.prompt"
+A13="an env block in a settings file overwrites the shell's variable, and the one in --settings beats the other files'"
+LEVEL=$(sed -n 's/^effort://p' "${FX}/log" | head -n 1)
+if [ "${LEVEL}" = medium ]; then
+  record A13 A broken "${A13}" "the other file won: STRONG_EFFORT / FAST_EFFORT lose to env in settings files"
+else
+  effort_record A13 "${FX}" "${A13}" high "the shell's value won"
+fi
+
 # === A10: no model call ===========================================================================================
 # Without "=", --add-dir takes the prompt as a second directory and claude stops for lack of a prompt.
 # If that ever changes, claude would answer the prompt instead (a run of a few tokens)
@@ -630,7 +682,7 @@ fi
 
 # === report =======================================================================================================
 echo
-echo "Claude Code $(claude --version 2>/dev/null | head -n 1) / model ${MODEL} / $(date +%Y-%m-%d) / cost \$${TOTAL_COST}"
+echo "Claude Code $(claude --version 2>/dev/null | head -n 1) / model ${MODEL} (effort: ${EFFORT_MODEL}) / $(date +%Y-%m-%d) / cost \$${TOTAL_COST}"
 echo "  A: holds = the workaround is still needed; no longer holds = it may be removable (reported only)"
 echo "  B: holds = the safety assumption still stands; no longer holds = the safety is weaker than documented"
 echo "  R: for reference only (depends on the model)   S: sanity checks of the runs"

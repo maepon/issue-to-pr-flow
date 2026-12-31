@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs Claude Code headlessly, once. The flow's script lives in run-phase.sh.
 #
-# Usage: ./scripts/claude-run.sh <prompt file> <model ID> <Issue number> <permission profile>
+# Usage: ./scripts/claude-run.sh <prompt file> <model ID> <Issue number> <permission profile> [effort]
+# An empty or missing effort passes nothing: claude takes it from the environment and the settings.
 #
 # Only the agent's reply goes to standard output (so the caller can capture it in a variable).
 # Progress, cost, and denial warnings go to standard error.
@@ -40,6 +41,7 @@ PROMPT_FILE="${1:?a prompt file is required}"
 MODEL="${2:?a model ID is required}"
 ISSUE="${3:?an Issue number is required}"
 SETTINGS="${4:?a permission profile is required}"
+EFFORT="${5:-}"
 
 RULES="prompts/_rules.md"
 VERDICT_FILE="${VERDICT_FILE:-./tmp/verdict-issue$ISSUE.txt}"
@@ -71,6 +73,20 @@ MERGED_SETTINGS=$(mktemp) || { echo "Error: could not create a temporary file." 
 trap 'rm -f "$MERGED_SETTINGS"' EXIT
 ./scripts/merge-permissions.sh "$SETTINGS" > "$MERGED_SETTINGS" || exit 1
 
+# The effort (STRONG_EFFORT / FAST_EFFORT, #66) is passed as CLAUDE_CODE_EFFORT_LEVEL, in two places. IDs as above.
+#   - the variable itself, not --effort. A12: the variable beats --effort, so a host that exports it for its interactive
+#     sessions would otherwise override the flow without a word
+#   - env in the file passed with --settings. A13: an env block in a settings file overwrites the variable inherited from the
+#     shell, so the variable alone would lose to a host that sets it there; --settings beats the other settings files
+#     (not the managed settings an admin deploys)
+SET_ARGS=(ANTHROPIC_MODEL="$MODEL")
+if [ -n "$EFFORT" ]; then
+  SET_ARGS+=(CLAUDE_CODE_EFFORT_LEVEL="$EFFORT")
+  WITH_EFFORT=$(jq --arg e "$EFFORT" '.env.CLAUDE_CODE_EFFORT_LEVEL = $e' "$MERGED_SETTINGS") \
+    || { echo "Error: could not add the effort to the settings." >&2; exit 1; }
+  printf '%s\n' "$WITH_EFFORT" > "$MERGED_SETTINGS"
+fi
+
 # The notification command's secrets (NOTIFY_SECRET_VARS; SLACK_WEBHOOK_URL and GOOGLE_CHAT_WEBHOOK_URL always) are removed from the agent's environment.
 # The Makefile exports them for NOTIFY_CMD, and a secret kept in the shell profile is inherited anyway, so otherwise
 # they would be readable with echo (making the Read(./.env) deny pointless).
@@ -92,7 +108,7 @@ UNSET_ARGS=()
 for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL ${NOTIFY_SECRET_VARS:-}; do
   UNSET_ARGS+=(-u "$v")
 done
-OUT=$(env "${UNSET_ARGS[@]}" ANTHROPIC_MODEL="$MODEL" claude -p \
+OUT=$(env "${UNSET_ARGS[@]}" "${SET_ARGS[@]}" claude -p \
   --settings "$MERGED_SETTINGS" \
   --add-dir="$REPO_ROOT" \
   --strict-mcp-config \
@@ -115,7 +131,8 @@ fi
 COST=$(printf '%s' "$OUT" | jq -r '.total_cost_usd')
 TURNS=$(printf '%s' "$OUT" | jq -r '.num_turns')
 [ -n "$COST_LOG" ] && printf '%s\n' "$COST" >> "$COST_LOG"
-printf -- '    (%s / cost: $%.2f / turns: %s)\n' "$MODEL" "$COST" "$TURNS" >&2
+# The effort is the one passed, not the one that ran: claude lowers a level the model or a cap does not allow
+printf -- '    (%s%s / cost: $%.2f / turns: %s)\n' "$MODEL" "${EFFORT:+ / effort: ${EFFORT}}" "$COST" "$TURNS" >&2
 
 # A denial is not necessarily a failure: the agent may work around it and finish.
 # So do not stop; print it so a human notices

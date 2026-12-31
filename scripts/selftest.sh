@@ -19,6 +19,8 @@
 #   - The Java scratch wrapper in examples/java/.ai-flow (which build is asked for the classpath, and what java runs)
 #   - Which paths the Write hook (.claude/hooks/deny-overwrite.sh) refuses: tracked files only (#58)
 #   - The judges' git grep missing files the implementer created, which only appeared once pr.md committed them (#62)
+#   - STRONG_EFFORT / FAST_EFFORT not reaching claude with the model of the same tier, or a mistyped value reaching it (#66)
+#   - A variable given on the make command line (make impl REVIEW_JUDGE_MODEL=strong) reaching the Makefile tests through MAKEFLAGS
 #
 # Sourcing run-phase.sh would run its body, so only the functions under test and the TOOLING_PATHS definition are extracted
 # with sed and sourced. If the way functions are written changes (name() { ... } with the } at the start of a line) and extraction
@@ -46,7 +48,8 @@ LIB="${WORK}/lib.sh"
 grep '^TOOLING_PATHS=' "${SRC}" > "${LIB}"
 [ -s "${LIB}" ] || ng "Could not extract the TOOLING_PATHS definition from run-phase.sh."
 FUNCS="worktree_paths tooling_state format_target format_ok unformatted_files require_instruction ensure_pr_url handle_verdict notify
-  require_base mixed_tooling require_no_mixed_tooling phase_impl phase_review model_id read_verdict mark_new_files unmark_new_files"
+  require_base mixed_tooling require_no_mixed_tooling phase_impl phase_review model_id model_effort run_step read_verdict
+  mark_new_files unmark_new_files"
 for fn in ${FUNCS}; do
   body=$(sed -n "/^${fn}() {/,/^}/p" "${SRC}")
   if [ -z "${body}" ]; then
@@ -97,7 +100,8 @@ cat > "${BIN}/notify-stub" <<'EOF'
 } > "${NOTIFY_OUT}"
 EOF
 
-# claude: reports which of the listed variables it can see, as claude -p --output-format json would reply
+# claude: reports which of the listed variables it can see, then the model and the effort it was given (the variable, and env in
+# the --settings file) and whether that file still has the Write hook, as claude -p --output-format json would reply
 cat > "${BIN}/claude" <<'EOF'
 #!/bin/sh
 seen=""
@@ -105,7 +109,14 @@ for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL DISCORD_WEBHOOK_URL OTHER_SEC
   eval "x=\${$v+set}"
   [ -n "$x" ] && seen="$seen $v"
 done
-printf '{"total_cost_usd":0,"num_turns":1,"permission_denials":[],"is_error":false,"result":"SEEN:%s"}\n' "$seen"
+settings=""
+while [ $# -gt 0 ]; do
+  [ "$1" = --settings ] && settings="$2"
+  shift
+done
+got=$(jq -r '"SETTINGS_EFFORT=\(.env.CLAUDE_CODE_EFFORT_LEVEL // "none") HOOKS=\(.hooks.PreToolUse | length)"' "$settings")
+got="MODEL=${ANTHROPIC_MODEL} EFFORT=${CLAUDE_CODE_EFFORT_LEVEL-unset} $got"
+printf '{"total_cost_usd":0,"num_turns":1,"permission_denials":[],"is_error":false,"result":"SEEN:%s %s"}\n' "$seen" "$got"
 EOF
 chmod +x "${BIN}/gh" "${BIN}/npx" "${BIN}/notify-stub" "${BIN}/claude"
 
@@ -470,6 +481,55 @@ expect "claude-run.sh (NOTIFY_SECRET_VARS and SLACK_WEBHOOK_URL are removed, the
 out=$(agent_env SLACK_WEBHOOK_URL=s GOOGLE_CHAT_WEBHOOK_URL=g KEEP_ME=k NOTIFY_SECRET_VARS=); got=$?
 expect "claude-run.sh (SLACK_WEBHOOK_URL and GOOGLE_CHAT_WEBHOOK_URL are removed even with NOTIFY_SECRET_VARS empty)" 0 "SEEN: KEEP_ME" "${out}" "${got}"
 
+# --- The effort of each tier (STRONG_EFFORT / FAST_EFFORT, #66) ------------------------------
+out=$(run_case "${WORK}" 'STRONG_EFFORT=h; FAST_EFFORT=l; echo "[$(model_effort "")|$(model_effort strong)|$(model_effort fast)|$(model_effort raw-id)]"'); got=$?
+expect "model_effort (empty = strong / strong / fast / a raw model ID has none)" 0 "[h|h|l|]" "${out}" "${got}"
+# run_step -> claude-run.sh -> the claude stub, in the throwaway host above. The shell running this may export an effort, so the
+# variables are cleared first; CLAUDE_CODE_EFFORT_LEVEL=inherited then stands for a host's own setting
+step() {   # step <shell assignments> <model setting>
+  run_case "${AE}/ai-flow" "export AI_FLOW_PROJECT_DIR='${AE}/.ai-flow' CLAUDE_CODE_EFFORT_LEVEL=inherited
+    unset STRONG_EFFORT FAST_EFFORT; STRONG=S; FAST=F; $1
+    TOOLING_BEFORE=\$(tooling_state); run_step label prompts/p.md $2 .claude/p-permissions.json"
+}
+BOTH='STRONG_EFFORT=high; FAST_EFFORT=low'
+out=$(step "${BOTH}" fast); got=$?
+expect "run_step (fast: the fast model and FAST_EFFORT, as the variable and in --settings; the hook stays)" 0 \
+  "MODEL=F EFFORT=low SETTINGS_EFFORT=low HOOKS=1" "${out}" "${got}"
+expect "claude-run.sh (the cost line shows the effort)" 0 "(F / effort: low / cost: " "${out}" "${got}"
+out=$(step "${BOTH}" strong); got=$?
+expect "run_step (strong: the strong model and STRONG_EFFORT)" 0 "MODEL=S EFFORT=high SETTINGS_EFFORT=high" "${out}" "${got}"
+out=$(step "${BOTH}" raw-id); got=$?
+expect "run_step (a raw model ID: no effort is passed, the environment's is inherited)" 0 \
+  "MODEL=raw-id EFFORT=inherited SETTINGS_EFFORT=none" "${out}" "${got}"
+out=$(step "" fast); got=$?
+expect "run_step (no effort set: nothing is passed)" 0 "MODEL=F EFFORT=inherited SETTINGS_EFFORT=none" "${out}" "${got}"
+expect "claude-run.sh (no effort set: the cost line is as before)" 0 "(F / cost: " "${out}" "${got}"
+out=$(step "FAST_EFFORT=auto" fast); got=$?
+expect "run_step (auto is passed on: it cancels an inherited effort)" 0 "EFFORT=auto SETTINGS_EFFORT=auto" "${out}" "${got}"
+# Every step names a tier or a role, never a model ID, which would leave its effort out without a word
+out=$(grep -nE '^[[:space:]]*run_step .*"\$(STRONG|FAST)"' "${SRC}")
+[ -z "${out}" ] && pass=$((pass + 1)) || ng "run-phase.sh passes a model ID to run_step, so the step gets no effort (write strong / fast):
+${out}"
+
+# The real run-phase.sh: a mistyped value stops before the first step, and every documented value gets past the check
+cp -p scripts/run-phase.sh "${AE}/ai-flow/scripts/"
+spec_run() {   # spec_run [VAR=value...]
+  ( cd "${AE}/ai-flow" && env -u STRONG_EFFORT -u FAST_EFFORT PATH="${BIN}:${PATH}" AI_FLOW_PROJECT_DIR="${AE}/.ai-flow" \
+      NOTIFY_CMD= STRONG_MODEL=s FAST_MODEL=f "$@" ./scripts/run-phase.sh spec 9 http://example.test 2>&1 )
+}
+for bad in STRONG_EFFORT=hgih FAST_EFFORT=High; do
+  out=$(spec_run "${bad}"); got=$?
+  expect "run-phase.sh (${bad} stops the run)" 1 "${bad%=*} is '${bad#*=}'" "${out}" "${got}"
+  case "${out}" in *"--- [spec]"*) ng "run-phase.sh (${bad}): a step started before the check stopped it. Output: ${out}" ;; esac
+done
+for v in "" low medium high xhigh max auto; do
+  out=$(spec_run STRONG_EFFORT="${v}" FAST_EFFORT="${v}")   # stops later: this host has no spec.md
+  case "${out}" in
+    *"--- [spec] Writing the instruction document"*) pass=$((pass + 1)) ;;
+    *) ng "run-phase.sh (effort '${v}' is accepted): the first step did not start. Output: ${out}" ;;
+  esac
+done
+
 # --- The Write hook (.claude/hooks/deny-overwrite.sh, #58): which paths it refuses ---
 # Fed the hook JSON the way Claude Code would. A refusal is a deny decision on stdout; anything else must print nothing
 HK="${WORK}/hook"
@@ -647,25 +707,34 @@ out=$(GH_MODE=issue_tag run_case "${MT}/repo/ai-flow" "BASE_BRANCH=main; ${MT_VA
     esac
   }; phase_impl"); got=$?
 expect "phase_impl (plan and plan-revise run with PLAN, implement with FAST)" 3 \
-  "plan.md=pm plan-judge.md=pj plan-revise.md=pm plan-judge.md=pj implement.md=f" "${out}" "${got}"
+  "plan.md=pm plan-judge.md=pj plan-revise.md=pm plan-judge.md=pj implement.md=fast" "${out}" "${got}"
 # The Makefile's defaults: unset, PLAN_JUDGE_MODEL follows REVIEW_JUDGE_MODEL, also when that is given on the command line,
 # and PLAN_MODEL is the fast model whatever the judges are set to.
-# Run in an empty directory with a missing project directory, so the host's .env / .ai-flow/config.mk (which may set them) do not count
+# Run in an empty directory with a missing project directory, so the host's .env / .ai-flow/config.mk (which may set them) do not count.
+# MAKEFLAGS is removed: it carries the outer make's command line (make impl REVIEW_JUDGE_MODEL=strong runs make check first)
 MKF="$(pwd)/Makefile"
 mkdir -p "${WORK}/mkjudge"
 printf 'show:\n\t@echo "R=$(REVIEW_JUDGE_MODEL) P=$(PLAN_JUDGE_MODEL) W=$(PLAN_MODEL)"\n' > "${WORK}/mkjudge/show.mk"
 mk_judges() {
-  ( cd "${WORK}/mkjudge" && env -u REVIEW_JUDGE_MODEL -u PLAN_JUDGE_MODEL -u PLAN_MODEL make -s --no-print-directory -f "${MKF}" -f show.mk show \
+  ( cd "${WORK}/mkjudge" && env -u MAKEFLAGS -u MFLAGS -u REVIEW_JUDGE_MODEL -u PLAN_JUDGE_MODEL -u PLAN_MODEL -u STRONG_EFFORT -u FAST_EFFORT \
+      make -s --no-print-directory -f "${MKF}" -f show.mk "${MK_TARGET:-show}" \
       AI_FLOW_PROJECT_DIR="${WORK}/mkjudge/none" STRONG_MODEL=S FAST_MODEL=F "$@" 2>/dev/null | tail -n 1 )
 }
 out=$(mk_judges); got=$?
-expect "Makefile (all unset: the fast model for all)" 0 "R=F P=F W=F" "${out}" "${got}"
+expect "Makefile (all unset: the fast model for all, named as the tier)" 0 "R=fast P=fast W=fast" "${out}" "${got}"
 out=$(mk_judges REVIEW_JUDGE_MODEL=strong); got=$?
-expect "Makefile (PLAN_JUDGE_MODEL follows REVIEW_JUDGE_MODEL from the command line; PLAN_MODEL does not)" 0 "R=strong P=strong W=F" "${out}" "${got}"
+expect "Makefile (PLAN_JUDGE_MODEL follows REVIEW_JUDGE_MODEL from the command line; PLAN_MODEL does not)" 0 "R=strong P=strong W=fast" "${out}" "${got}"
 out=$(mk_judges REVIEW_JUDGE_MODEL=fast PLAN_JUDGE_MODEL=strong); got=$?
-expect "Makefile (PLAN_JUDGE_MODEL set on its own)" 0 "R=fast P=strong W=F" "${out}" "${got}"
+expect "Makefile (PLAN_JUDGE_MODEL set on its own)" 0 "R=fast P=strong W=fast" "${out}" "${got}"
 out=$(mk_judges PLAN_MODEL=strong); got=$?
-expect "Makefile (PLAN_MODEL set on its own moves neither judge)" 0 "R=F P=F W=strong" "${out}" "${got}"
+expect "Makefile (PLAN_MODEL set on its own moves neither judge)" 0 "R=fast P=fast W=strong" "${out}" "${got}"
+
+# The efforts reach the scripts' environment from .env (make exports them)
+printf 'show-effort:\n\t@echo "S=$$STRONG_EFFORT F=$$FAST_EFFORT"\n' >> "${WORK}/mkjudge/show.mk"
+printf 'STRONG_EFFORT = high\nFAST_EFFORT = low\n' > "${WORK}/mkjudge/.env"
+out=$(MK_TARGET=show-effort mk_judges); got=$?
+expect "Makefile (STRONG_EFFORT / FAST_EFFORT in .env reach the scripts)" 0 "S=high F=low" "${out}" "${got}"
+rm -f "${WORK}/mkjudge/.env"
 
 # --- examples/go/.ai-flow wrappers (multi-module Go: TEST_CMD / FORMAT_CHECK_CMD / FORMAT_FILE_CMD) ---
 # Run from the flow directory of a throwaway repository with two modules and no go.work, as the agents would.

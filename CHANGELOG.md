@@ -8,6 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Effort per model tier: `STRONG_EFFORT` / `FAST_EFFORT`** ([#66](https://github.com/maepon/issue-to-pr-flow/issues/66)).
+  Until now every step ran at the effort of whoever ran `make`, so a `CLAUDE_CODE_EFFORT_LEVEL=xhigh` meant for interactive work
+  applied to every step too. A step now takes the effort of the tier it runs on (`PLAN_MODEL` and friends move it with the model);
+  values are `low` / `medium` / `high` / `xhigh` / `max` / `auto`, and a typo stops the run before anything is charged.
+  It is passed as `CLAUDE_CODE_EFFORT_LEVEL`, both as the variable and in `env` of the file given with `--settings`, because an `env`
+  block in a settings file overwrites the variable alone. The `(<model> / cost / turns)` line shows the effort passed.
+  Unset, nothing changes. `make probe` checks the precedence with two more runs (A12 / A13; `PROBE_EFFORT_MODEL`, default `sonnet`;
+  about $0.40 in all). See "Effort" in docs/setup.md §2
+
+### Changed
+
+- The `Makefile` defaults of `REVIEW_JUDGE_MODEL` and `PLAN_MODEL` are now `fast` instead of `$(FAST_MODEL)`. The model used is the same.
+  **Host repositories:** if your `.ai-flow/config.mk` or `.env` sets a role to `$(STRONG_MODEL)` or `$(FAST_MODEL)`, write `strong` or `fast`
+  instead: a raw model ID has no tier, so it gets no effort. Nothing else needs changing
+
+### Fixed
+
+- A model variable given on the `make` command line (`make impl ISSUE=n REVIEW_JUDGE_MODEL=strong`) no longer fails `make check`,
+  and with it the phase. The regression tests' own `make` run picked the variable up through `MAKEFLAGS`
+
 ## [0.13.1] - 2026-12-27
 
 ### Changed
