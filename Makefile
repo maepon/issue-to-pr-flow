@@ -26,12 +26,18 @@ ISSUE_URL = $(REPO_URL)/issues/$(ISSUE)
 -include .env
 
 # The judges' and the plan writer's models can be swapped. Each accepts fast / strong or a raw model ID.
+# The defaults say fast rather than $(FAST_MODEL), so that run-phase.sh knows the tier and applies its effort.
+#
 # REVIEW_JUDGE_MODEL is for review-judge, PLAN_JUDGE_MODEL for plan-judge; unset, PLAN_JUDGE_MODEL follows REVIEW_JUDGE_MODEL
 # (also when REVIEW_JUDGE_MODEL is given on the command line). If both are unset, run-phase.sh uses the strong model.
 # PLAN_MODEL is for writing and revising the plan (plan / plan-revise), not judging it; implementing stays on FAST_MODEL
-REVIEW_JUDGE_MODEL ?= $(FAST_MODEL)
+REVIEW_JUDGE_MODEL ?= fast
 PLAN_JUDGE_MODEL ?= $(REVIEW_JUDGE_MODEL)
-PLAN_MODEL ?= $(FAST_MODEL)
+PLAN_MODEL ?= fast
+
+# The effort of each tier, STRONG_EFFORT / FAST_EFFORT: low / medium / high / xhigh / max / auto. A step takes the effort of the
+# tier it runs on. They have no default: unset, each step inherits the effort from the environment and Claude Code settings
+# of whoever runs make.
 
 # Notifications. run-phase.sh runs NOTIFY_CMD at each ending (done / waiting for a human / aborted) and progress point,
 # passing the body on stdin and the rest in AI_FLOW_NOTIFY_* environment variables (contract: docs/setup.md).
@@ -49,7 +55,7 @@ endif
 NOTIFY_SECRET_VARS ?= SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL
 
 export NOTIFY_CMD NOTIFY_SECRET_VARS $(NOTIFY_SECRET_VARS)
-export STRONG_MODEL FAST_MODEL MAX_ROUNDS BASE_BRANCH REVIEW_JUDGE_MODEL PLAN_JUDGE_MODEL PLAN_MODEL
+export STRONG_MODEL FAST_MODEL MAX_ROUNDS BASE_BRANCH REVIEW_JUDGE_MODEL PLAN_JUDGE_MODEL PLAN_MODEL STRONG_EFFORT FAST_EFFORT
 export AI_FLOW_PROJECT_DIR TEST_CMD SCRATCH_TEST_CMD FORMAT_CHECK_CMD FORMAT_FILE_CMD FORMAT_FIX_CMD FORMAT_GLOBS OUTPUT_LANG
 
 .PHONY: help spec impl review code-review pr-review create-pr check check-project check-env probe
@@ -88,7 +94,7 @@ help:
 	@echo "                        It runs automatically before each phase above, so you rarely need it on its own"
 	@echo
 	@echo "  make probe            Re-checks the Claude Code behaviors the permission design relies on or works around"
-	@echo "                        (docs/setup.md §6). Costs money (a few short runs on a cheap model, about \$$0.30)."
+	@echo "                        (docs/setup.md §6). Costs money (a few short runs on cheap models, about \$$0.40)."
 	@echo "                        Run it when claude --version goes up. Exits non-zero if a safety assumption no longer holds"
 	@echo
 	@echo "Variables: ISSUE (target Issue number)  MAX_ROUNDS (maximum judging rounds, default $(MAX_ROUNDS))"
@@ -99,7 +105,9 @@ help:
 	@echo "      PLAN_JUDGE_MODEL    model for judging the plan. Same values. Default: follows REVIEW_JUDGE_MODEL"
 	@echo "      PLAN_MODEL          model for writing and revising the plan (not judging it; that is PLAN_JUDGE_MODEL)."
 	@echo "                          Same values. Default: the fast model. Implementing and fixing findings stay on FAST_MODEL"
-	@echo "      PROBE_MODEL  model for make probe (default $(PROBE_MODEL))"
+	@echo "      STRONG_EFFORT / FAST_EFFORT  effort of the steps run on the strong / fast model: low / medium / high / xhigh / max / auto."
+	@echo "                          Unset (default): inherited from your environment and Claude Code settings. Not applied to a raw model ID"
+	@echo "      PROBE_MODEL / PROBE_EFFORT_MODEL  models for make probe (default $(PROBE_MODEL) / $(PROBE_EFFORT_MODEL))"
 	@echo "      NOTIFY_CMD  notification command (default: Slack if SLACK_WEBHOOK_URL is set, else Google Chat if GOOGLE_CHAT_WEBHOOK_URL is set, else none; empty turns them off)"
 	@echo "The whole history stays in the Issue comments (the AI-TAG identifies each type)"
 
@@ -149,10 +157,12 @@ check-env:
 
 # Model for make probe. A cheap one is enough: the probes ask for fixed tool calls and the shell judges the results
 PROBE_MODEL ?= haiku
+# The probes of the effort (A12 / A13) need a model that has one
+PROBE_EFFORT_MODEL ?= sonnet
 
 # Probes of Claude Code's behavior (scripts/probe.sh). It costs money, so it is not part of check and does not need the project settings
 probe:
-	@PROBE_MODEL="$(PROBE_MODEL)" ./scripts/probe.sh
+	@PROBE_MODEL="$(PROBE_MODEL)" PROBE_EFFORT_MODEL="$(PROBE_EFFORT_MODEL)" ./scripts/probe.sh
 
 spec: check check-env
 	@./scripts/run-phase.sh spec $(ISSUE) "$(ISSUE_URL)"

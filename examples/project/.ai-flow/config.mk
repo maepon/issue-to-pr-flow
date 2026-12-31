@@ -54,5 +54,10 @@ FORMAT_GLOBS = *.js *.css *.html
 # FORMAT_GLOBS = *.go
 # FORMAT_GLOBS = *.py
 
+# Effort of the steps run on the strong / fast model: low / medium / high / xhigh / max / auto. Left unset, each step inherits
+# the effort of whoever runs make, so cost and time can differ between people and shells (docs/setup.md "Models").
+# STRONG_EFFORT = high
+# FAST_EFFORT = medium
+
 # Language for human-facing output (Issue comments, commits, PRs, the agents' final replies).
 OUTPUT_LANG = English

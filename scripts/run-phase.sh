@@ -229,9 +229,9 @@ $(printf '%s\n' "${JUDGE_ITA[@]}")" >&2
 # and the caller would carry on, so assignment and checking are kept apart
 RESULT=""
 run_step() {
-  local label="$1" prompt="$2" model="$3" profile="${4:-$BASE_PROFILE}"
+  local label="$1" prompt="$2" setting="$3" profile="${4:-$BASE_PROFILE}"
   echo "--- [$PHASE] $label" >&2
-  RESULT=$(./scripts/claude-run.sh "$prompt" "$model" "$ISSUE" "$profile")
+  RESULT=$(./scripts/claude-run.sh "$prompt" "$(model_id "$setting")" "$ISSUE" "$profile" "$(model_effort "$setting")")
   local st=$?
   [ $st -eq 0 ] || fail "$label failed (exit code ${st})."
   if [ "$(tooling_state)" != "$TOOLING_BEFORE" ]; then
@@ -385,6 +385,13 @@ Cumulative cost: \$$(total_cost)"
 
 [ -n "$STRONG" ] || fail "STRONG_MODEL is empty. Check CLAUDE_CODE_OPUS_MODEL or write STRONG_MODEL in .env (if it is defined in .zshrc, non-interactive runs do not read it)."
 [ -n "$FAST" ]   || fail "FAST_MODEL is empty. Check CLAUDE_CODE_SONNET_MODEL or write FAST_MODEL in .env."
+# A typo stops here, before anything is charged: what claude does with a value it does not know is not documented
+for v in STRONG_EFFORT FAST_EFFORT; do
+  case "${!v:-}" in
+    ""|low|medium|high|xhigh|max|auto) ;;
+    *) fail "${v} is '${!v}' (expected low / medium / high / xhigh / max / auto, or empty to inherit). Check .ai-flow/config.mk, .env and the make command line." ;;
+  esac
+done
 
 # The judges' models can be swapped: REVIEW_JUDGE_MODEL for review-judge, PLAN_JUDGE_MODEL for plan-judge (unset = the same as
 # REVIEW_JUDGE_MODEL). Each accepts strong / fast or a raw model ID. The default here is the strong model.
@@ -406,7 +413,12 @@ Cumulative cost: \$$(total_cost)"
 # Writing a plan costs about the same on either model, while implementing is the most expensive step, so only the plan moves.
 # Not to be confused with PLAN_JUDGE_MODEL, which judges the plan rather than writing it.
 #
-# claude-run.sh prints the model ID used for each step to stderr, so the logs show which one ran.
+# Each tier has an effort too: STRONG_EFFORT / FAST_EFFORT (#66). It follows the tier a step runs on, so swapping a role's model
+# swaps the effort with it. A raw model ID has no tier, so no effort is passed for it, and an empty variable passes nothing:
+# claude then takes the effort from the environment and the settings. That is why run_step takes a model setting (strong / fast /
+# a raw model ID) rather than a model ID: both are looked up from the same word.
+#
+# claude-run.sh prints the model ID and the effort passed for each step to stderr, so the logs show which one ran.
 # Prints the model ID for a model setting: strong / fast (or empty = strong) / a raw model ID
 model_id() {
   case "$1" in
@@ -415,14 +427,21 @@ model_id() {
     *)         echo "$1" ;;
   esac
 }
-REVIEW_JUDGE=$(model_id "${REVIEW_JUDGE_MODEL:-}")
-PLAN_JUDGE=$(model_id "${PLAN_JUDGE_MODEL:-${REVIEW_JUDGE_MODEL:-}}")
-PLAN=$(model_id "${PLAN_MODEL:-fast}")
+# Prints the effort for a model setting: the tier's; nothing for a raw model ID
+model_effort() {
+  case "$1" in
+    ""|strong) echo "${STRONG_EFFORT:-}" ;;
+    fast)      echo "${FAST_EFFORT:-}" ;;
+  esac
+}
+REVIEW_JUDGE="${REVIEW_JUDGE_MODEL:-}"
+PLAN_JUDGE="${PLAN_JUDGE_MODEL:-${REVIEW_JUDGE_MODEL:-}}"
+PLAN="${PLAN_MODEL:-fast}"
 
 phase_spec() {
   PHASE=spec
   : > "$VERDICT_FILE"
-  run_step "Writing the instruction document" prompts/spec.md "$STRONG"
+  run_step "Writing the instruction document" prompts/spec.md strong
   case "$(read_verdict)" in
     INSTRUCTION_READY)
       halt "The instruction document is ready. Waiting for a human to check it." "spec done - the instruction document is ready" \
@@ -466,7 +485,7 @@ $RESULT"
     round=$((round + 1))
   done
 
-  run_step "Implementing" prompts/implement.md "$FAST"
+  run_step "Implementing" prompts/implement.md fast
   notify progress "Implementation done" "Plan approved in round ${round}. Going on to review.
 
 $RESULT
@@ -493,13 +512,13 @@ phase_review() {
 
 $RESULT"
     fi
-    run_step "Fixing the findings" prompts/review-fix.md "$FAST"
+    run_step "Fixing the findings" prompts/review-fix.md fast
     round=$((round + 1))
   done
 
   : > "$PR_TITLE_FILE"
   : > "$PR_BODY_FILE"
-  run_step "Committing and writing the PR body" prompts/pr.md "$STRONG" "$COMMIT_PROFILE"
+  run_step "Committing and writing the PR body" prompts/pr.md strong "$COMMIT_PROFILE"
   create_pr
 }
 
@@ -561,7 +580,7 @@ phase_code_review() {
   before=$(git status --porcelain --untracked-files=all)
 
   : > "${CODE_REVIEW_FILE}"
-  run_step "Code review" prompts/code-review.md "$STRONG" "$PR_REVIEW_PROFILE"
+  run_step "Code review" prompts/code-review.md strong "$PR_REVIEW_PROFILE"
 
   after=$(git status --porcelain --untracked-files=all)
   if [ "$after" != "$before" ]; then
@@ -600,7 +619,7 @@ phase_pr_review() {
   before=$(git status --porcelain --untracked-files=all)
 
   : > "$PR_REVIEW_FILE"
-  run_step "Arguing against the PR" prompts/pr-review.md "$STRONG" "$PR_REVIEW_PROFILE"
+  run_step "Arguing against the PR" prompts/pr-review.md strong "$PR_REVIEW_PROFILE"
 
   after=$(git status --porcelain --untracked-files=all)
   if [ "$after" != "$before" ]; then

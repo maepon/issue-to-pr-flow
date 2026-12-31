@@ -190,12 +190,35 @@ Roles:
 | Judging the plan (plan-judge) | `PLAN_JUDGE_MODEL` (follows `REVIEW_JUDGE_MODEL` by default) | It compares documents (instruction vs plan) and cannot verify by running anything, so inferences the prompt does not ask for are the first thing a weaker model loses. To keep it on the strong model while trying review-judge on the fast one: `PLAN_JUDGE_MODEL=strong` |
 
 **The variables are named by capability rather than product name because which phase gets which tier is a policy in `scripts/run-phase.sh`,
-and it is something you actually swap to experiment with** (`REVIEW_JUDGE_MODEL` / `PLAN_JUDGE_MODEL` / `PLAN_MODEL`, §4). The model ID used is printed to stderr for each step,
-so the logs show which one ran.
+and it is something you actually swap to experiment with** (`REVIEW_JUDGE_MODEL` / `PLAN_JUDGE_MODEL` / `PLAN_MODEL`, §4). The model ID used is printed to stderr for each step
+(with the effort, when one is set), so the logs show which one ran.
 
 > **Environment variables set in `.zshrc` are not read by non-interactive shells.** Running `make` from a terminal inherits them,
 > but calling `make` from a non-interactive shell (Claude Code's Bash tool, IDE tasks) treats them as unset.
 > To make them work from anywhere, put them in `.zshenv` or in `.env`.
+
+#### Effort
+
+Each tier can have an [effort level](https://code.claude.com/docs/en/model-config#adjust-effort-level) of its own: `STRONG_EFFORT` and `FAST_EFFORT`,
+in `.ai-flow/config.mk`, `.env`, or on the `make` command line. The values are `low` / `medium` / `high` / `xhigh` / `max` / `auto`;
+anything else stops the run before anything is charged.
+
+```make
+STRONG_EFFORT = high
+FAST_EFFORT = medium
+```
+
+- **Unset (the default), nothing is passed.** Each step runs at the effort of whoever runs `make` (`CLAUDE_CODE_EFFORT_LEVEL`, their settings,
+  or the model's default), so cost and time for the same Issue can differ between people and shells
+- **The effort follows the tier, not the role.** With `PLAN_MODEL=strong` the plan is written with `STRONG_EFFORT` too
+- **A role given a raw model ID has no tier, so no effort is passed for it.** Write `strong` / `fast` rather than `$(STRONG_MODEL)` / `$(FAST_MODEL)`
+- **A value set here wins** over the environment and the settings files of the person running `make`, including
+  `env.CLAUDE_CODE_EFFORT_LEVEL` in them (§6, A12 and A13). Managed settings deployed by an admin still win
+- **`auto` sends no effort**, which cancels an inherited `CLAUDE_CODE_EFFORT_LEVEL`. The API's default for the model then applies,
+  which is not necessarily Claude Code's default: it can be higher
+- **What runs can be lower than what you set.** A level the model does not support falls back to the highest one below it (`xhigh` runs
+  as `high` on Opus 4.6 and Sonnet 4.6), some models have no effort at all, and `maxEffortLevel` or an organization limit caps it.
+  The log line `(<model> / effort: <level> / cost: … / turns: …)` shows the level passed, not the one that ran
 
 ### Location and `.gitignore`
 
@@ -329,7 +352,7 @@ and delete `tmp/cost-issue<N>.txt` afterwards.
 | `make pr-review ISSUE=n` | Argues against the PR (Devil's Advocate). Not part of the main flow | A comment on the PR |
 | `make create-pr ISSUE=n` | Retries only the push and PR creation (`create_pr`) | A PR exists |
 | `make check` | Static checks and the regression tests (`scripts/selftest.sh`); runs automatically before each phase. The regression tests are skipped when nothing they depend on changed (below) | — |
-| `make probe` | Re-checks the Claude Code behaviors in §6 "Pitfalls found by measurement". Costs about $0.30; run it when `claude --version` goes up | A list of results |
+| `make probe` | Re-checks the Claude Code behaviors in §6 "Pitfalls found by measurement". Costs about $0.40; run it when `claude --version` goes up | A list of results |
 
 Run `review` on its own after `impl` stopped without converging and you fixed things by hand.
 `code-review` on its own is for when the PR exists but posting failed.
@@ -340,7 +363,8 @@ Redoing it from `review-judge` would duplicate the review comments on the Issue,
 Variables: `ISSUE` (target Issue number), `MAX_ROUNDS` (maximum judging rounds, default 3), `BASE_BRANCH` (PR base; the value comes from `.ai-flow/config.mk`),
 `REVIEW_JUDGE_MODEL` (the model judging the implementation, and the plan unless `PLAN_JUDGE_MODEL` is set; accepts `strong` / `fast` or a raw model ID.
 The `Makefile` default is the fast model), `PLAN_JUDGE_MODEL` (the model judging the plan; same values; follows `REVIEW_JUDGE_MODEL` when unset),
-`PLAN_MODEL` (the model writing and revising the plan, not judging it; same values; the fast model when unset, and it does not follow the judges).
+`PLAN_MODEL` (the model writing and revising the plan, not judging it; same values; the fast model when unset, and it does not follow the judges),
+`STRONG_EFFORT` / `FAST_EFFORT` (the effort of each tier; inherited when unset; "Effort" in §2).
 
 You can try whether the fast model is enough for judging (`make impl ISSUE=n REVIEW_JUDGE_MODEL=fast`, the default)
 or switch it back to the strong model (`REVIEW_JUDGE_MODEL=strong`).
@@ -513,7 +537,8 @@ The comment at the top of `scripts/claude-run.sh` keeps a short version, by ID.
 **These are measurements against particular versions, not Claude Code's specification.**
 **Unless a row says otherwise, every row was last checked with `make probe` on 2.1.358 (2026-12-27).**
 They may change as versions move, so note `claude --version` when you install, and when it goes up run **`make probe`** (`scripts/probe.sh`).
-It re-checks the rows in throwaway repositories, with seven short runs on a cheap model (about $0.30; they cannot be checked without cost),
+It re-checks the rows in throwaway repositories, with nine short runs on cheap models (about $0.40; they cannot be checked without cost;
+the two for A12 and A13 use `PROBE_EFFORT_MODEL`, default `sonnet`, which must be a model with an effort),
 and prints for each ID whether it still holds. It exits with 1 when an assumption the safety relies on (B) no longer holds,
 and with 2 when an item could not be determined (the model did not make the call as asked; re-run it).
 It does not touch your repository, but settings at the user level (`~/.claude`) still apply, as they do in the flow.
@@ -545,6 +570,8 @@ they stay whether or not the behavior that prompted them changes.
 | A9 | With the flow directory as the current directory, Bash commands whose arguments point outside it (`git diff -- ../README.md`) are denied, while `Read` / `Write` / `Edit` reach those files | `claude-run.sh` passes `--add-dir=<repository root>` | `--add-dir` could go (look at A2 and B4 together) |
 | A10 | `--add-dir` takes several values: separated by a space, it swallows the prompt that follows (checked without a model call) | `claude-run.sh` uses the `=` form | The note can go (the `=` form does no harm) |
 | A11 | Without `< /dev/null`, `claude -p` waits 3 s for standard input ("no stdin data received in 3s"). Not probed: it is kept anyway | `claude-run.sh` | — |
+| A12 | The `CLAUDE_CODE_EFFORT_LEVEL` variable beats `--effort` (checked on 2.1.358, 2026-12-31) | `claude-run.sh` passes `STRONG_EFFORT` / `FAST_EFFORT` as the variable, not as `--effort`, so a host that exports it does not override the flow without a word | `--effort` would do. Keeping the variable does no harm while it is still read |
+| A13 | **An `env` block in a settings file overwrites the variable inherited from the shell**, and the one in the file passed with `--settings` beats those of the other settings files (checked on 2.1.358, 2026-12-31) | `claude-run.sh` also writes the effort into `env` of the merged profile; with the variable alone, `env.CLAUDE_CODE_EFFORT_LEVEL` in a user's settings would win | If the shell's value wins, the `env` entry can go. **If `make probe` says another settings file won, `STRONG_EFFORT` / `FAST_EFFORT` no longer override such a file**: tell its users to remove the entry |
 
 `claude-run.sh` also passes `--strict-mcp-config`, because headless runs load the MCP connectors linked to the user's claude.ai account
 (their tool descriptions were added to every step's prompt). It is not probed: the flow uses no MCP servers, so it is kept anyway.
