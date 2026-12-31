@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Agents no longer run in the permission mode of the person running `make`** (GHSA-x47w-4hjv-chw9; affects 0.13.1 and earlier).
+  `claude -p` was started without `--permission-mode`, so a `permissions.defaultMode` in the user or managed settings applied to every step.
+  With `"auto"`, calls that were not in the profile's `allow` were decided by a classifier instead of being refused, and writes under
+  `.claude/` went through; `acceptEdits` and `bypassPermissions` loosen the permissions too. Every step now starts with
+  `--permission-mode default`. `make probe` checks it with two more runs (B11; about $0.45 in all). Nothing to change in your `.ai-flow/`.
+  If you cannot update yet, set `defaultMode` to `"default"` on the machine that runs the flow.
+  Agents that were relying on the looser mode for a command now get it refused: add it to `.ai-flow/permissions.json` if it recurs
+
 ### Added
 
 - **Effort per model tier: `STRONG_EFFORT` / `FAST_EFFORT`** ([#66](https://github.com/maepon/issue-to-pr-flow/issues/66)).

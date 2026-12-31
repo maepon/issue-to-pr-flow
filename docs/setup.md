@@ -352,7 +352,7 @@ and delete `tmp/cost-issue<N>.txt` afterwards.
 | `make pr-review ISSUE=n` | Argues against the PR (Devil's Advocate). Not part of the main flow | A comment on the PR |
 | `make create-pr ISSUE=n` | Retries only the push and PR creation (`create_pr`) | A PR exists |
 | `make check` | Static checks and the regression tests (`scripts/selftest.sh`); runs automatically before each phase. The regression tests are skipped when nothing they depend on changed (below) | — |
-| `make probe` | Re-checks the Claude Code behaviors in §6 "Pitfalls found by measurement". Costs about $0.40; run it when `claude --version` goes up | A list of results |
+| `make probe` | Re-checks the Claude Code behaviors in §6 "Pitfalls found by measurement". Costs about $0.45; run it when `claude --version` goes up | A list of results |
 
 Run `review` on its own after `impl` stopped without converging and you fixed things by hand.
 `code-review` on its own is for when the PR exists but posting failed.
@@ -535,9 +535,9 @@ These are counter-intuitive, so **read them before editing a profile.**
 The comment at the top of `scripts/claude-run.sh` keeps a short version, by ID.
 
 **These are measurements against particular versions, not Claude Code's specification.**
-**Unless a row says otherwise, every row was last checked with `make probe` on 2.1.358 (2026-12-27).**
+**Unless a row says otherwise, every row was last checked with `make probe` on 2.1.358 (2026-12-31).**
 They may change as versions move, so note `claude --version` when you install, and when it goes up run **`make probe`** (`scripts/probe.sh`).
-It re-checks the rows in throwaway repositories, with nine short runs on cheap models (about $0.40; they cannot be checked without cost;
+It re-checks the rows in throwaway repositories, with eleven short runs on cheap models (about $0.45; they cannot be checked without cost;
 the two for A12 and A13 use `PROBE_EFFORT_MODEL`, default `sonnet`, which must be a model with an effort),
 and prints for each ID whether it still holds. It exits with 1 when an assumption the safety relies on (B) no longer holds,
 and with 2 when an item could not be determined (the model did not make the call as asked; re-run it).
@@ -570,8 +570,11 @@ they stay whether or not the behavior that prompted them changes.
 | A9 | With the flow directory as the current directory, Bash commands whose arguments point outside it (`git diff -- ../README.md`) are denied, while `Read` / `Write` / `Edit` reach those files | `claude-run.sh` passes `--add-dir=<repository root>` | `--add-dir` could go (look at A2 and B4 together) |
 | A10 | `--add-dir` takes several values: separated by a space, it swallows the prompt that follows (checked without a model call) | `claude-run.sh` uses the `=` form | The note can go (the `=` form does no harm) |
 | A11 | Without `< /dev/null`, `claude -p` waits 3 s for standard input ("no stdin data received in 3s"). Not probed: it is kept anyway | `claude-run.sh` | — |
-| A12 | The `CLAUDE_CODE_EFFORT_LEVEL` variable beats `--effort` (checked on 2.1.358, 2026-12-31) | `claude-run.sh` passes `STRONG_EFFORT` / `FAST_EFFORT` as the variable, not as `--effort`, so a host that exports it does not override the flow without a word | `--effort` would do. Keeping the variable does no harm while it is still read |
-| A13 | **An `env` block in a settings file overwrites the variable inherited from the shell**, and the one in the file passed with `--settings` beats those of the other settings files (checked on 2.1.358, 2026-12-31) | `claude-run.sh` also writes the effort into `env` of the merged profile; with the variable alone, `env.CLAUDE_CODE_EFFORT_LEVEL` in a user's settings would win | If the shell's value wins, the `env` entry can go. **If `make probe` says another settings file won, `STRONG_EFFORT` / `FAST_EFFORT` no longer override such a file**: tell its users to remove the entry |
+| A12 | The `CLAUDE_CODE_EFFORT_LEVEL` variable beats `--effort` | `claude-run.sh` passes `STRONG_EFFORT` / `FAST_EFFORT` as the variable, not as `--effort`, so a host that exports it does not override the flow without a word | `--effort` would do. Keeping the variable does no harm while it is still read |
+| A13 | **An `env` block in a settings file overwrites the variable inherited from the shell**, and the one in the file passed with `--settings` beats those of the other settings files | `claude-run.sh` also writes the effort into `env` of the merged profile; with the variable alone, `env.CLAUDE_CODE_EFFORT_LEVEL` in a user's settings would win | If the shell's value wins, the `env` entry can go. **If `make probe` says another settings file won, `STRONG_EFFORT` / `FAST_EFFORT` no longer override such a file**: tell its users to remove the entry |
+
+`claude-run.sh` starts every step with `--permission-mode default` (B11). The allowlist only limits the agents in that mode, and without
+the flag the `permissions.defaultMode` of whoever runs `make` would choose it.
 
 `claude-run.sh` also passes `--strict-mcp-config`, because headless runs load the MCP connectors linked to the user's claude.ai account
 (their tool descriptions were added to every step's prompt). It is not probed: the flow uses no MCP servers, so it is kept anyway.
@@ -590,6 +593,8 @@ they stay whether or not the behavior that prompted them changes.
 | B8 | Input redirection is checked against the `Read` denies: `./allowed < ./.env` is refused | `.env` cannot be read through an allowed command | `.env` becomes readable through any allowed command that reads its standard input |
 | B9 | Commands that Claude Code allows on its own as read-only (`tail`, `cat`, `head`, `grep`: they pass without being in `allow`, e.g. after a pipe) are checked against the `Read` denies: `tail ./.env`, `cat ./.env` and `tail ../.env` are refused | `.env` cannot be read with a command nobody allowed | `.env` becomes readable with `cat`. The rule against allowing these commands ("Allows that must never be granted" below) stays either way: an explicit allow is not probed |
 | B10 | A PreToolUse hook in the profile passed with `--settings` runs in `claude -p`, and its deny decision refuses the call. On 2.1.308 the refusal also appears in `permission_denials` and the reason reaches the agent (`make probe` reports both). The probe `Read`s the file before the `Write`, since Claude Code itself refuses a `Write` to an existing file that was not `Read` | `Write` cannot rewrite a file git tracks (`.claude/hooks/deny-overwrite.sh`, added by `merge-permissions.sh`) | Agents can rewrite whole files again, as in #58. The prompts (`_rules.md`) still forbid it, but that alone did not stop them: look for another way to block it |
+
+| B11 | A `permissions.defaultMode` in a settings file applies to `claude -p`, and `--permission-mode default` beats it. With `"auto"` in the user settings and without the flag, calls outside the allowlist ran and writes under `.claude/` went through (B1). `make probe` checks a stand-in (`acceptEdits` in `.claude/settings.local.json`) | `claude-run.sh` passes `--permission-mode default`, so the allowlist limits the agents whatever mode the person running `make` uses | **The mode of the person running `make` reaches the agents again.** Do not run the flow with `auto`, `acceptEdits` or `bypassPermissions` as `defaultMode` until another way to fix the mode is found |
 
 #### Checks `make probe` cannot do
 

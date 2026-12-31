@@ -92,6 +92,10 @@ fi
 # they would be readable with echo (making the Read(./.env) deny pointless).
 # The parent (run-phase.sh) sends the notifications, so the agent does not need them.
 # Launch options (each one was actually hit in a trial repository; IDs as above)
+#   --permission-mode default
+#                        B11. Without it a permissions.defaultMode in the user's (or managed) settings applies to every step: with
+#                        "auto", a call that is not in allow is decided by a classifier instead of being refused, and so are writes
+#                        under .claude/ (B1). "bypassPermissions" and "acceptEdits" loosen it too. The flag beats the settings files
 #   --add-dir=<root>     A9, A10, A2, B4. The agent runs with the flow directory as the current directory, so by default Claude Code
 #                        treats that as the working directory and denies Bash commands whose arguments point outside it
 #                        (git diff -- ../../README.md, git grep -- ../x.html, ...). Adding the repository root as a working
@@ -109,6 +113,7 @@ for v in SLACK_WEBHOOK_URL GOOGLE_CHAT_WEBHOOK_URL ${NOTIFY_SECRET_VARS:-}; do
   UNSET_ARGS+=(-u "$v")
 done
 OUT=$(env "${UNSET_ARGS[@]}" "${SET_ARGS[@]}" claude -p \
+  --permission-mode default \
   --settings "$MERGED_SETTINGS" \
   --add-dir="$REPO_ROOT" \
   --strict-mcp-config \
