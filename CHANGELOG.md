@@ -8,9 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Security
 
-- **Agents no longer run in the permission mode of the person running `make`** (GHSA-x47w-4hjv-chw9; affects 0.13.1 and earlier).
+- **Agents no longer run in the permission mode of the person running `make`** ([GHSA-x47w-4hjv-chw9](https://github.com/maepon/issue-to-pr-flow/security/advisories/GHSA-x47w-4hjv-chw9);
+  affects 0.13.1 and earlier).
   `claude -p` was started without `--permission-mode`, so a `permissions.defaultMode` in the user or managed settings applied to every step.
   With `"auto"`, calls that were not in the profile's `allow` were decided by a classifier instead of being refused, and writes under
   `.claude/` went through; `acceptEdits` and `bypassPermissions` loosen the permissions too. Every step now starts with
@@ -26,8 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   values are `low` / `medium` / `high` / `xhigh` / `max` / `auto`, and a typo stops the run before anything is charged.
   It is passed as `CLAUDE_CODE_EFFORT_LEVEL`, both as the variable and in `env` of the file given with `--settings`, because an `env`
   block in a settings file overwrites the variable alone. The `(<model> / cost / turns)` line shows the effort passed.
-  Unset, nothing changes. `make probe` checks the precedence with two more runs (A12 / A13; `PROBE_EFFORT_MODEL`, default `sonnet`;
-  about $0.40 in all). See "Effort" in docs/setup.md §2
+  Unset, nothing changes. `make probe` checks the precedence with two more runs (A12 / A13; `PROBE_EFFORT_MODEL`, default `sonnet`).
+  See "Effort" in docs/setup.md §2
 
 ### Changed
 
@@ -417,7 +420,8 @@ so its history is included; Issue / PR numbers in those commit messages refer to
 - The scripts' comments and terminal / Slack messages are in Japanese (fixed in 0.3.0)
 - A project without a formatter or a test command is not supported yet: prompts that use an empty `FORMAT_*` / `TEST_CMD` value stop at render time (formatter: fixed in 0.2.0; tests: fixed in 0.4.0)
 
-[Unreleased]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/maepon/issue-to-pr-flow/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/maepon/issue-to-pr-flow/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/maepon/issue-to-pr-flow/compare/v0.11.0...v0.12.0
